@@ -1,0 +1,1481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />
+  <title>Nyxus Control Hub — The Multi-AI Control Plane That Built Nyxus Suxyn</title>
+  <meta name="description" content="Nyxus Control Hub is the local control plane that ran a team of AI coding agents to build Nyxus Suxyn: a three-party, two-stage verification gate, a write gate in front of five AI tools, a bubblewrap project jail, the Queue Deck, a 32-inch cockpit and a phone companion." />
+  <meta name="theme-color" content="#030203" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Nyxus Control Hub — The Multi-AI Control Plane That Built Nyxus Suxyn" />
+  <meta property="og:description" content="A three-party gate, a write gate in front of five AI tools, a bubblewrap project jail, the Queue Deck, a 32-inch cockpit and a phone companion. Obsidian black and dark plum glass." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%232a0d26'/%3E%3Cstop offset='1' stop-color='%230c040b'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%23030203'/%3E%3Crect x='3' y='3' width='58' height='58' rx='12' fill='url(%23g)' stroke='%23ffffff' stroke-opacity='.2'/%3E%3Cpath d='M20 45V19l24 26V19' fill='none' stroke='%23ffffff' stroke-width='5.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+
+  <!-- One file. No web fonts, no CDN, no analytics, no outside scripts or images: the
+       Content-Security-Policy above forbids loading anything, so the page renders the same
+       from file://, from any static host, and on a machine with no network. The diagrams
+       are inline SVG and HTML; the small script at the end twinkles the hero stars, draws
+       the reading-progress line, drives the interactive Cockpit and Pocket previews, and
+       wires the Quick Start copy buttons. -->
+  <style>
+    :root {
+      --void: #030203;
+      --onyx: #000000;
+      --plum: #150613;
+      --plum-lit: #2a0d26;
+      --wine: #630e3c;
+      --ink: #f5f2f4;
+      --label: #e2dce0;
+      --dim: #c6bec3;
+      --faint: #8f8590;
+      --light: #ffffff;
+      --accent: #ffffff;
+      --rim: rgba(255, 255, 255, .14);
+      --rim-soft: rgba(255, 255, 255, .07);
+      --glass: linear-gradient(180deg, rgba(42, 13, 38, .62) 0%, rgba(12, 4, 11, .82) 100%);
+      --ok: #8fe1a8;
+      --amber: #f2c65f;
+      --red: #f2766a;
+      --magenta: #e9a0de;
+      --cyan: #8fe1f7;
+
+      --font-body: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+                   "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+                   "Liberation Mono", "Courier New", monospace;
+      --pad: clamp(16px, 4vw, 40px);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 66px; -webkit-text-size-adjust: 100%; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+    html, body { margin: 0; background: var(--void); color: var(--ink); font-family: var(--font-body); }
+    body {
+      line-height: 1.6; overflow-x: hidden;
+      background:
+        radial-gradient(1100px 620px at 86% 18%, rgba(99, 14, 60, .22), transparent 62%),
+        radial-gradient(900px 560px at 8% 46%, rgba(42, 13, 38, .55), transparent 64%),
+        radial-gradient(1000px 700px at 70% 82%, rgba(99, 14, 60, .14), transparent 60%),
+        var(--void);
+    }
+    a { color: var(--light); text-decoration: underline; text-decoration-color: var(--rim); text-underline-offset: 3px; }
+    a:hover { text-decoration-color: var(--light); }
+    a:focus-visible, button:focus-visible { outline: 2px solid var(--magenta); outline-offset: 2px; border-radius: 4px; }
+    code, kbd, .mono { font-family: var(--font-mono); font-size: .92em; }
+    code { color: var(--light); background: rgba(255,255,255,.06); padding: 1px 6px; border-radius: 5px; border: 1px solid var(--rim-soft); white-space: nowrap; }
+    kbd { color: var(--light); background: rgba(42, 13, 38, .75); padding: 1px 6px; border-radius: 5px; border: 1px solid var(--rim); font-size: 11.5px; white-space: nowrap; }
+    .skip { position: absolute; left: -9999px; top: 0; background: var(--light); color: var(--onyx); padding: 12px 18px; font-weight: 700; z-index: 100; }
+    .skip:focus { left: 0; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .wrap { width: min(1320px, calc(100% - (var(--pad) * 2))); margin: 0 auto; }
+
+    /* hero */
+    header.hero { position: relative; min-height: 88vh; min-height: 88svh; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+    header.hero canvas.stars { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    header.hero .glow {
+      position: absolute; inset: 0; pointer-events: none;
+      background:
+        radial-gradient(60% 55% at 78% 30%, rgba(99, 14, 60, .38), transparent 70%),
+        radial-gradient(50% 45% at 20% 80%, rgba(42, 13, 38, .70), transparent 70%),
+        linear-gradient(180deg, rgba(3,2,3,0) 40%, rgba(3,2,3,.96) 100%);
+    }
+    header.hero .copy { position: relative; padding: clamp(80px, 14vh, 140px) 0 clamp(36px, 7vh, 64px); }
+    .mark { letter-spacing: .22em; font-size: 12px; color: var(--label); text-transform: uppercase; font-weight: 600; margin: 0; }
+    h1 { font-size: clamp(42px, 10vw, 84px); font-weight: 700; color: var(--light); margin: 12px 0 6px; letter-spacing: -.015em; line-height: 1.0; }
+    .tagline { font-size: clamp(19px, 3.4vw, 30px); color: var(--label); font-weight: 600; margin: 0 0 22px; letter-spacing: -.005em; line-height: 1.25; }
+    .lede { max-width: 64ch; color: var(--label); font-size: clamp(16px, 2.2vw, 19px); margin: 0; }
+    .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+    .btn {
+      display: inline-flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2px;
+      min-height: 52px; padding: 9px 22px; border-radius: 12px; border: 1px solid var(--rim); background: var(--glass);
+      color: var(--ink); font-size: 15px; font-weight: 600; text-decoration: none;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.10); backdrop-filter: blur(10px);
+      transition: transform .16s ease, border-color .16s ease, background .16s ease;
+    }
+    .btn:hover { transform: translateY(-1px); border-color: var(--light); }
+    .btn small { font-weight: 400; font-size: 12px; color: var(--dim); letter-spacing: .04em; }
+    .btn.primary { background: var(--light); border-color: var(--light); color: var(--onyx); }
+    .btn.primary small { color: rgba(0,0,0,.72); }
+    .btn.primary:hover { background: #f3e4f0; border-color: #f3e4f0; }
+    .ids { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 0; padding: 0; list-style: none; }
+    .ids li { border: 1px solid var(--rim); background: var(--glass); padding: 6px 12px; border-radius: 999px; font-size: 12.5px; color: var(--label); letter-spacing: .03em; backdrop-filter: blur(8px); }
+
+    /* nav: one scrolling row; the fade at the right edge says there is more */
+    nav { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(16px); background: rgba(3,2,3,.88); border-bottom: 1px solid var(--rim-soft); }
+    nav .wrap { display: flex; align-items: center; gap: 22px; padding: 12px 0; font-size: 13.5px; overflow-x: auto; scrollbar-width: none; }
+    nav .wrap::-webkit-scrollbar { display: none; }
+    nav a { color: var(--dim); white-space: nowrap; padding: 6px 0; text-decoration: none; transition: color .14s ease; }
+    nav a:hover, nav a[aria-current="true"] { color: var(--light); }
+    nav .home { color: var(--light); font-weight: 700; letter-spacing: .02em; }
+    nav a.nav-get {
+      margin-left: auto; padding: 5px 13px; border-radius: 999px;
+      border: 1px solid rgba(233, 160, 222, .4); background: rgba(99, 14, 60, .35);
+      color: var(--light); font-weight: 600;
+    }
+    nav a.nav-get:hover, nav a.nav-get[aria-current="true"] { background: var(--light); color: var(--onyx); border-color: var(--light); }
+    @media (max-width: 879px) {
+      nav .wrap { -webkit-mask-image: linear-gradient(90deg, #000 84%, transparent); mask-image: linear-gradient(90deg, #000 84%, transparent); padding-right: 40px; }
+      nav a.nav-get { margin-left: 0; }
+    }
+    #progress { position: fixed; left: 0; top: 0; z-index: 30; width: 100%; height: 2px; background: linear-gradient(90deg, var(--magenta), var(--light)); transform: scaleX(0); transform-origin: 0 50%; pointer-events: none; }
+
+    /* sections */
+    section { padding: clamp(56px, 9vw, 92px) 0; border-top: 1px solid var(--rim-soft); }
+    h2 { font-size: clamp(25px, 4.4vw, 34px); font-weight: 700; margin: 0 0 14px; color: var(--light); letter-spacing: -.01em; line-height: 1.16; }
+    h3 { font-size: clamp(16px, 2.6vw, 18px); font-weight: 700; margin: 0 0 8px; color: var(--light); }
+    .sub { color: var(--label); max-width: 74ch; margin: 0 0 30px; font-size: clamp(15px, 2vw, 17px); }
+    .eyebrow { font-size: 12px; letter-spacing: .2em; text-transform: uppercase; color: var(--dim); font-weight: 600; margin: 0 0 10px; }
+    .status { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 18px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--rim); background: rgba(0,0,0,.35); font-size: 12.5px; color: var(--label); letter-spacing: .02em; }
+    .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 10px var(--amber); flex: none; }
+    .status.live i { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+    .grid { display: grid; gap: 24px; }
+    @media (min-width: 880px) { .grid.two { grid-template-columns: 1fr 1fr; } .grid.three { grid-template-columns: repeat(3, 1fr); } .grid.lead { grid-template-columns: 1.35fr 1fr; } }
+    @media (min-width: 600px) and (max-width: 879px) { .grid.three { grid-template-columns: 1fr 1fr; } }
+    .card { border: 1px solid var(--rim); border-radius: 16px; background: var(--glass); padding: clamp(18px, 3vw, 26px); box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 24px 70px rgba(0,0,0,.45); min-width: 0; }
+    .card p { margin: 0 0 12px; color: var(--label); }
+    .card p:last-child { margin-bottom: 0; }
+    .card ul { margin: 0; padding-left: 20px; color: var(--label); }
+    .card li { margin: 0 0 8px; }
+    .card li:last-child { margin-bottom: 0; }
+    .card li::marker { color: var(--faint); }
+    .gap-top { margin-top: 24px; }
+    .note { color: var(--dim); font-size: 14px; margin: 14px 0 0; max-width: 80ch; }
+
+    /* (a) the gate: a flow that stacks on a phone */
+    .flow { display: grid; gap: 14px; grid-template-columns: 1fr; counter-reset: step; }
+    @media (min-width: 980px) { .flow { grid-template-columns: repeat(4, 1fr); gap: 18px; } }
+    .step { position: relative; }
+    .step .who { font-family: var(--font-mono); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin: 0 0 6px; }
+    .step .tag { display: inline-block; font-size: 11.5px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--rim); color: var(--label); margin-top: 10px; }
+    .step.done { border-color: rgba(143, 225, 168, .45); }
+    .step.done .who { color: var(--ok); }
+    @media (min-width: 980px) {
+      .step:not(:last-child)::after { content: ""; position: absolute; top: 50%; right: -16px; width: 14px; height: 2px; background: var(--rim); }
+    }
+    @media (max-width: 979px) {
+      .step:not(:last-child)::after { content: ""; position: absolute; left: 30px; bottom: -14px; width: 2px; height: 14px; background: var(--rim); }
+    }
+
+    /* (b) denial line and harness table */
+    .deny { font-family: var(--font-mono); font-size: 13px; line-height: 1.55; color: var(--label); background: rgba(0,0,0,.55); border: 1px solid var(--rim-soft); border-left: 3px solid var(--red); border-radius: 10px; padding: 12px 14px; margin: 14px 0; overflow-wrap: anywhere; }
+    .deny b { color: var(--red); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--rim-soft); vertical-align: top; }
+    th { color: var(--dim); font-weight: 600; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; }
+    td { color: var(--label); }
+    td:first-child { color: var(--light); font-weight: 600; white-space: nowrap; }
+    .scroll-x { overflow-x: auto; }
+    .jail svg { width: 100%; height: auto; display: block; }
+
+    /* (c) the Queue Deck */
+    .deck { display: grid; gap: 12px; grid-template-columns: 1fr; }
+    @media (min-width: 600px) { .deck { grid-template-columns: 1fr 1fr; } }
+    @media (min-width: 1040px) { .deck { grid-template-columns: repeat(5, 1fr); } }
+    .col { border: 1px solid var(--rim); border-radius: 14px; background: rgba(0,0,0,.42); padding: 12px; min-width: 0; }
+    .col h4 { margin: 0 0 10px; font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
+    .col h4 span { color: var(--light); }
+    .tcard { border: 1px solid var(--rim-soft); border-radius: 10px; background: var(--glass); padding: 9px 11px; margin-bottom: 8px; font-size: 13px; color: var(--label); }
+    .tcard:last-child { margin-bottom: 0; }
+    .tcard b { font-family: var(--font-mono); color: var(--light); font-weight: 600; font-size: 12.5px; }
+    .tcard .meta { display: block; font-size: 12px; color: var(--dim); margin-top: 2px; }
+    .pill { display: inline-block; font-family: var(--font-mono); font-size: 11px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--rim); margin-left: 4px; }
+    .pill.ready { color: var(--ok); border-color: rgba(143,225,168,.5); }
+    .pill.wait { color: var(--amber); border-color: rgba(242,198,95,.5); }
+    .pill.held { color: var(--red); border-color: rgba(242,118,106,.5); }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+    .badge { font-family: var(--font-mono); font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 6px; border: 1px solid; }
+    .badge.dead { color: var(--red); border-color: var(--red); }
+    .badge.idle { color: var(--amber); border-color: var(--amber); }
+    .badge.loop { color: var(--magenta); border-color: var(--magenta); }
+    .events { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+    .events li { font-family: var(--font-mono); font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: rgba(255,255,255,.05); border: 1px solid var(--rim-soft); color: var(--label); margin: 0; }
+
+    /* (d) interactive cockpit mock-up */
+    .cockpit-controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      margin-bottom: 14px;
+    }
+    .mode-group {
+      display: inline-flex; flex-wrap: wrap; gap: 6px; padding: 5px;
+      border-radius: 12px; border: 1px solid var(--rim); background: rgba(21, 6, 19, .78);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
+    }
+    .mode-btn {
+      appearance: none; border: 1px solid transparent; background: transparent; color: var(--dim);
+      font-family: var(--font-mono); font-size: 12px; font-weight: 600; letter-spacing: .04em;
+      padding: 7px 13px; border-radius: 8px; cursor: pointer;
+      transition: background .16s ease, color .16s ease, border-color .16s ease;
+    }
+    .mode-btn:hover { color: var(--light); background: rgba(255,255,255,.06); }
+    .mode-btn[aria-pressed="true"] {
+      background: var(--light); color: var(--onyx); border-color: var(--light);
+      box-shadow: 0 2px 12px rgba(233, 160, 222, .25);
+    }
+    .mode-btn .k { opacity: .6; margin-right: 5px; font-weight: 400; }
+    .mode-hint { font-family: var(--font-mono); font-size: 12px; color: var(--dim); margin: 0; }
+
+    .term { border: 1px solid var(--rim); border-radius: 14px; background: #000; box-shadow: 0 24px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(99,14,60,.25); overflow: hidden; font-family: var(--font-mono); font-size: 12px; color: var(--label); }
+    .term .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 14px; padding: 9px 14px; border-bottom: 1px solid var(--rim-soft); background: rgba(42,13,38,.45); font-size: 11.5px; }
+    .term .bar .chips { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+    .term .bar span b { color: var(--ok); font-weight: 600; }
+    .term .bar .mode-chip { color: var(--magenta); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; font-size: 11px; }
+    .term .owner { padding: 7px 14px; background: rgba(99,14,60,.55); color: var(--light); font-size: 11.5px; border-bottom: 1px solid var(--rim-soft); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+    .term .stage { min-height: 334px; display: flex; flex-direction: column; }
+    .tview[hidden] { display: none; }
+    .tview { flex: 1; display: flex; flex-direction: column; animation: fadeIn .18s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+    @media (prefers-reduced-motion: reduce) { .tview { animation: none; } }
+
+    .term .cols { display: grid; gap: 10px; padding: 10px; grid-template-columns: 1fr; flex: 1; }
+    @media (min-width: 760px) { .term .cols { grid-template-columns: 1fr 1.5fr 1fr; } }
+    .pane { border: 1px solid var(--rim-soft); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; background: rgba(21,6,19,.6); min-width: 0; }
+    .pane:last-child { margin-bottom: 0; }
+    .pane h5 { margin: 0 0 6px; font-size: 10.5px; letter-spacing: .16em; color: var(--dim); font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .row { display: flex; justify-content: space-between; gap: 10px; white-space: nowrap; overflow: hidden; line-height: 1.75; }
+    .row > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+    .g { color: var(--ok); } .a { color: var(--amber); } .m { color: var(--magenta); } .w { color: var(--light); } .d { color: var(--faint); } .c { color: var(--cyan); } .r { color: var(--red); }
+    .meter { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); vertical-align: middle; overflow: hidden; }
+    .meter i { display: block; height: 100%; background: linear-gradient(90deg, #630e3c, #e9a0de); border-radius: 3px; }
+    .msg-tabs { display: inline-flex; gap: 4px; }
+    .msg-tab {
+      appearance: none; border: 1px solid transparent; background: transparent; color: var(--faint);
+      font-family: var(--font-mono); font-size: 10px; letter-spacing: .06em; padding: 1px 6px; border-radius: 4px; cursor: pointer;
+    }
+    .msg-tab:hover { color: var(--light); }
+    .msg-tab[aria-pressed="true"] { color: var(--light); background: rgba(99, 14, 60, .65); border-color: rgba(233, 160, 222, .4); }
+    .msg-row[hidden] { display: none; }
+
+    /* terminal Stage Queue view */
+    .tqueue { display: grid; gap: 8px; padding: 10px; grid-template-columns: 1fr; flex: 1; }
+    @media (min-width: 820px) { .tqueue { grid-template-columns: repeat(5, 1fr); } }
+    .tqcol { border: 1px solid var(--rim-soft); border-radius: 8px; padding: 8px; background: rgba(21,6,19,.55); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .tqcol h5 { margin: 0 0 4px; font-size: 10px; letter-spacing: .14em; color: var(--dim); display: flex; justify-content: space-between; }
+    .tqitem { border: 1px solid var(--rim-soft); border-radius: 6px; padding: 6px 8px; background: rgba(0,0,0,.55); line-height: 1.45; }
+    .tqitem.hi { border-color: rgba(233, 160, 222, .45); background: rgba(42, 13, 38, .48); }
+    .tqitem .subline { display: block; color: var(--faint); font-size: 11px; margin-top: 2px; }
+
+    /* terminal Ambient views (Mission / Planet / Starfield) */
+    .tamb { display: grid; gap: 10px; padding: 10px; grid-template-columns: 1fr; flex: 1; }
+    @media (min-width: 820px) { .tamb { grid-template-columns: 1.75fr 1fr; } }
+    .hero-box {
+      border: 1px solid rgba(233, 160, 222, .22); border-radius: 10px;
+      background: radial-gradient(75% 70% at 50% 45%, rgba(99, 14, 60, .28), rgba(5, 2, 5, .96) 76%);
+      padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; min-height: 278px; position: relative; overflow: hidden;
+    }
+    .hero-box h5 { margin: 0 0 8px; font-size: 10.5px; letter-spacing: .16em; color: var(--magenta); display: flex; justify-content: space-between; gap: 8px; }
+    .ascii-art {
+      margin: auto 0; font-family: var(--font-mono); font-size: clamp(9.5px, 1.35vw, 12px); line-height: 1.26;
+      white-space: pre; overflow-x: auto; text-align: center; color: var(--label); user-select: none;
+    }
+    .ascii-art .ring { color: var(--magenta); }
+    .ascii-art .band { color: #b9609e; }
+    .ascii-art .core { color: var(--light); }
+    .ascii-art .star { color: var(--light); }
+    .ascii-art .plum-star { color: var(--magenta); }
+    .ascii-art .dim-star { color: var(--faint); }
+    .term-foot {
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px;
+      padding: 7px 14px; border-top: 1px solid var(--rim-soft); background: rgba(15, 5, 14, .85);
+      font-size: 11px; color: var(--faint);
+    }
+    .term-foot b { color: var(--label); font-weight: 600; }
+
+    .mission svg { width: 100%; height: auto; display: block; }
+    .lanes { display: grid; gap: 8px; margin-top: 14px; font-family: var(--font-mono); font-size: 12.5px; }
+    .lane { display: grid; grid-template-columns: 74px 1fr 84px; gap: 10px; align-items: center; color: var(--label); }
+    .lane .word { text-align: right; font-size: 11px; letter-spacing: .08em; }
+    .lane .bar2 { height: 8px; border-radius: 4px; background: rgba(255,255,255,.07); overflow: hidden; }
+    .lane .bar2 i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, #630e3c, #e9a0de); animation: pulse 2.4s ease-in-out infinite; }
+    @keyframes pulse { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .lane .bar2 i { animation: none; } }
+
+    /* (e) interactive phone */
+    .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    .phone { width: min(330px, 100%); border-radius: 44px; padding: 12px; background: linear-gradient(180deg, #1b1b1d, #0b0b0c); border: 1px solid rgba(255,255,255,.16); box-shadow: 0 30px 90px rgba(0,0,0,.6), 0 0 0 1px rgba(99,14,60,.35); }
+    .screen { border-radius: 34px; overflow: hidden; background: var(--void); min-height: 580px; position: relative; display: flex; flex-direction: column; }
+    .island { width: 96px; height: 26px; border-radius: 13px; background: #000; margin: 10px auto 4px; flex: none; }
+    .ptop { padding: 6px 16px 10px; display: flex; justify-content: space-between; align-items: center; }
+    .ptop b { font-size: 16px; color: var(--light); }
+    .ptop span { font-size: 11px; color: var(--ok); font-family: var(--font-mono); }
+    .pbody { padding: 0 12px; flex: 1; display: flex; flex-direction: column; }
+    .pview { display: grid; gap: 10px; align-content: start; animation: fadeIn .16s ease; }
+    .pview[hidden] { display: none; }
+    @media (prefers-reduced-motion: reduce) { .pview { animation: none; } }
+    .pcard { border: 1px solid var(--rim); border-radius: 16px; background: var(--glass); padding: 12px 13px; font-size: 13px; color: var(--label); }
+    .pcard .k { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .pcard .big { font-size: 15px; color: var(--light); font-weight: 600; }
+    .pcard .small-meta { font-family: var(--font-mono); font-size: 11px; color: var(--dim); margin-top: 3px; display: block; }
+    .codes { display: flex; gap: 6px; margin: 10px 0 8px; }
+    .codes i { flex: 1; height: 36px; border-radius: 10px; border: 1px solid var(--rim); background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; font-style: normal; font-family: var(--font-mono); font-size: 14px; color: var(--light); }
+    .codes i.on { border-color: var(--light); background: rgba(99, 14, 60, .35); }
+    .pbtn {
+      appearance: none; border: 0; cursor: pointer; font-family: var(--font-body);
+      display: block; width: 100%; text-align: center; padding: 10px; border-radius: 12px;
+      background: var(--light); color: var(--onyx); font-weight: 700; font-size: 14px;
+      transition: background .15s ease, transform .12s ease;
+    }
+    .pbtn:hover { background: #f3e4f0; }
+    .pbtn:active { transform: scale(.99); }
+    .pdemo-note { font-family: var(--font-mono); font-size: 10.5px; color: var(--ok); margin: 8px 0 0; min-height: 15px; }
+    .counts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; text-align: center; font-family: var(--font-mono); }
+    .counts b { display: block; color: var(--light); font-size: 15px; }
+    .counts small { font-size: 10px; color: var(--dim); letter-spacing: .02em; }
+    .pmsg { border-top: 1px solid var(--rim-soft); padding-top: 8px; margin-top: 8px; }
+    .pmsg:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+    .pmsg b { color: var(--light); font-size: 12px; }
+    .pmsg .ts { color: var(--faint); font-family: var(--font-mono); font-size: 10.5px; float: right; }
+    .pcomposer { display: flex; gap: 6px; align-items: center; border: 1px solid var(--rim); border-radius: 12px; padding: 8px 10px; background: rgba(0,0,0,.55); font-size: 12px; color: var(--faint); }
+    .pcomposer span:last-child { margin-left: auto; color: var(--magenta); font-weight: 700; font-size: 11px; }
+    .ptabs { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--rim-soft); margin-top: 12px; flex: none; background: rgba(12, 4, 11, .92); }
+    .ptabs button {
+      appearance: none; border: 0; background: transparent; cursor: pointer;
+      text-align: center; padding: 12px 0 16px; font-family: var(--font-body); font-size: 11.5px; color: var(--dim);
+      transition: color .15s ease, box-shadow .15s ease;
+    }
+    .ptabs button:hover { color: var(--light); }
+    .ptabs button[aria-pressed="true"] { color: var(--light); font-weight: 700; box-shadow: inset 0 2px 0 var(--magenta); }
+
+    /* tests */
+    .total { font-size: clamp(48px, 9vw, 80px); font-weight: 700; color: var(--light); line-height: 1; margin: 0 0 6px; letter-spacing: -.02em; }
+    .suite td:last-child, .suite th:last-child { text-align: right; font-family: var(--font-mono); color: var(--light); }
+    .suite tr.sum td { border-bottom: 0; font-weight: 700; color: var(--light); }
+    .suite td:first-child { white-space: normal; }
+    .grid.top { align-items: start; }
+
+    /* (h) quick start / get it */
+    .cmd-box {
+      border: 1px solid var(--rim); border-radius: 12px; overflow: hidden;
+      background: #060206; margin-top: 12px;
+    }
+    .cmd-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 12px; background: rgba(42, 13, 38, .48); border-bottom: 1px solid var(--rim-soft);
+      font-family: var(--font-mono); font-size: 11px; color: var(--dim); letter-spacing: .06em;
+    }
+    .copy-btn {
+      appearance: none; border: 1px solid var(--rim); background: rgba(0, 0, 0, .55); color: var(--light);
+      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+      padding: 4px 10px; border-radius: 6px; cursor: pointer;
+      transition: border-color .14s ease, background .14s ease, color .14s ease;
+    }
+    .copy-btn:hover { border-color: var(--magenta); background: rgba(99, 14, 60, .45); }
+    .copy-btn.copied { border-color: var(--ok); color: var(--ok); background: rgba(143, 225, 168, .12); }
+    .cmd-box pre {
+      margin: 0; padding: 13px 14px; overflow-x: auto; font-family: var(--font-mono);
+      font-size: 12.5px; line-height: 1.65; color: var(--ink);
+    }
+    .cmd-box pre code {
+      background: transparent; border: 0; padding: 0; white-space: pre; color: inherit; font-size: inherit;
+    }
+    .step-num {
+      display: inline-block; font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em;
+      text-transform: uppercase; color: var(--magenta); margin-bottom: 6px;
+    }
+
+    footer { border-top: 1px solid var(--rim-soft); padding: 40px 0 56px; color: var(--dim); font-size: 14px; }
+    footer p { margin: 0 0 8px; max-width: 80ch; }
+    footer strong { color: var(--light); }
+
+    @media (max-width: 640px) {
+      .cta { gap: 10px; }
+      .btn { flex: 1 1 100%; align-items: center; text-align: center; }
+    }
+  </style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div id="progress" aria-hidden="true"></div>
+
+<header class="hero">
+  <canvas class="stars" aria-hidden="true"></canvas>
+  <div class="glow" aria-hidden="true"></div>
+  <div class="wrap copy">
+    <p class="mark">Nyxus Control Hub · Designed and directed by Joseph Anthony</p>
+    <h1>Nyxus Control Hub</h1>
+    <p class="tagline">The multi-AI control plane that built Nyxus Suxyn</p>
+    <p class="lede">A team of AI coding agents built an operating system. This is what kept them honest: a board on the
+      author's own machine where every change is built by one agent, checked by another from a clean copy, and landed by a
+      third. Edits pass a write gate first. Agents work inside a jail that shows them one project. One screen and one
+      phone show all of it, and nothing that matters happens without the Owner typing a code.</p>
+    <div class="cta">
+      <a class="btn primary" href="#get">Get it<small>clone, cockpit &amp; Pocket quick start</small></a>
+      <a class="btn" href="#cockpit">Try the Cockpit<small>interactive 32-inch &amp; phone preview</small></a>
+      <a class="btn" href="https://youtu.be/duV3TDRZ49k" rel="noopener">Watch the tour<small>Control Hub v2 · 60 FPS · 0:44</small></a>
+      <a class="btn" href="https://github.com/Joeythekidd/Nyxus-Control-Hub">GitHub<small>source &amp; 326 isolated tests</small></a>
+      <a class="btn" href="https://joeythekidd.github.io/Nyxus-Suxyn/">Nyxus Suxyn<small>the OS it built</small></a>
+    </div>
+    <ul class="ids" aria-label="At a glance">
+      <li>3-party, 2-stage gate</li>
+      <li>Write gate for 5 AI tools</li>
+      <li>bubblewrap project jail</li>
+      <li>326 tests</li>
+      <li>Runs on your own machine</li>
+      <li>GPL-3.0-or-later</li>
+    </ul>
+  </div>
+</header>
+
+<nav aria-label="Sections">
+  <div class="wrap">
+    <a class="home" href="#main">Control Hub</a>
+    <a href="#gate">The gate</a>
+    <a href="#write-gate">Write gate &amp; jail</a>
+    <a href="#deck">Queue Deck</a>
+    <a href="#cockpit">Cockpit</a>
+    <a href="#pocket">Pocket</a>
+    <a href="#tests">Tests</a>
+    <a href="#status">Status</a>
+    <a class="nav-get" href="#get">Get it</a>
+  </div>
+</nav>
+
+<main id="main">
+
+<!-- (a) -->
+<section id="gate">
+  <div class="wrap">
+    <p class="eyebrow">01 · The verification gate</p>
+    <h2>Nobody approves their own work</h2>
+    <p class="status live"><i></i>Live · the gate Nyxus Suxyn v1.0 went through</p>
+    <p class="sub">Letting an agent write code, test it and call it done leads to quiet regressions. So every change takes the
+      same road: a builder makes it, an independent verifier checks it from a clean copy, and the Head double-checks it
+      before it lands. Three parties, two stages, and the board refuses any shortcut.</p>
+
+    <div class="flow">
+      <div class="card step">
+        <p class="who">Builder · Opus or Fable</p>
+        <h3>Claims a ticket, builds in its own worktree</h3>
+        <p>A ticket names the task and the paths it may write. The builder works on a clean branch, runs the real tests and
+          submits one commit.</p>
+        <span class="tag">submit → Stage 1</span>
+      </div>
+      <div class="card step">
+        <p class="who">Stage 1 · Verifier · Sonnet</p>
+        <h3>Reads the diff, runs the gates again</h3>
+        <p>A different agent, read-only, checks the commit from a fresh copy. It never wrote the code, and it cannot edit it.</p>
+        <span class="tag">PASS → Stage 2 · FAIL → back, one strike</span>
+      </div>
+      <div class="card step">
+        <p class="who">Stage 2 · Head · Gemini</p>
+        <h3>Double-checks, then merges</h3>
+        <p>The Head holds a timed lease. It reviews what Stage 1 passed and merges with <code>--no-ff</code>, so every
+          landing stays visible in history.</p>
+        <span class="tag">land</span>
+      </div>
+      <div class="card step done">
+        <p class="who">Landed</p>
+        <h3>On the shipping branch</h3>
+        <p>Only the Head lands work. Builders and verifiers never push, merge, deploy or mark a task done.</p>
+        <span class="tag">done</span>
+      </div>
+    </div>
+
+    <div class="grid three gap-top">
+      <div class="card">
+        <h3>Locks with a name on them</h3>
+        <p>Protected paths belong to a specialist. The theme and shader files answer to the design lane alone, system files to
+          the flagship tier. A claim from the wrong lane is refused with <code>SPECIALIST_VIOLATION</code>.</p>
+      </div>
+      <div class="card">
+        <h3>No silent root</h3>
+        <p>No agent runs <code>sudo</code>. A change that needs root arrives as a script pinned by its SHA-256, with
+          <code>--dry-run</code>, <code>--apply</code> and <code>--undo</code>, for the Owner to read and run.</p>
+      </div>
+      <div class="card">
+        <h3>The Owner types the code</h3>
+        <p>Releasing a held task, pausing a lane or minting an unlock token runs the real Owner command, and the board asks
+          for a one-time code typed at the Owner's own terminal. A task that fails twice is locked out and the Owner is told.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- (b) -->
+<section id="write-gate">
+  <div class="wrap">
+    <p class="eyebrow">02 · The write gate and the project jail</p>
+    <h2>Checked before the edit, not after the commit</h2>
+    <p class="status live"><i></i>Live in observe mode · moves to enforce after one clean day</p>
+    <p class="sub">A commit hook only catches a bad change once it is written, and <code>--no-verify</code> skips it. The write
+      gate moves the check to the moment an agent tries to edit a file or run a command, and the jail makes the rest of the
+      machine simply not there.</p>
+
+    <div class="grid lead">
+      <div class="card">
+        <h3>One gate in front of five AI tools</h3>
+        <p>Each session signs in and gets a brief of at most 1,800 characters, short enough to arrive whole. After that, every
+          file edit and shell command is asked about first. A builder may write only inside its own ticket's worktree and
+          scope, a verifier only reads, locked paths need an unlock token, and the files that enforce all of this are off
+          limits to every agent.</p>
+        <div class="deny" role="note"><b>Denied:</b> quickshell/Theme.qml is under LOCK: FABLE. Your ticket TK-0210 does not
+          cover it. Propose the change with board_propose.</div>
+        <p>Every refusal names the rule and the next step, so the agent stops retrying, and is recorded as
+          <code>GATE_DENY</code>. Shell commands that commit, push, merge, reset, skip hooks, use <code>sudo</code> or delete
+          governed files are refused outside the ticket. The gate has three modes, <code>off</code>, <code>observe</code> and
+          <code>enforce</code>, and the Owner can pause it for at most eight hours.</p>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Tool</th><th>How the gate was checked</th></tr></thead>
+            <tbody>
+              <tr><td>Claude Code</td><td>live runs; a hook that fails blocks the call when enforcing</td></tr>
+              <tr><td>Antigravity</td><td>live runs, including a resumed conversation</td></tr>
+              <tr><td>Codex</td><td>a live run</td></tr>
+              <tr><td>Gemini CLI</td><td>wired from its own documentation</td></tr>
+              <tr><td>Grok</td><td>runs the Claude Code block; from its documentation</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">Tools with no hooks of their own stay covered by the commit-time checks.</p>
+      </div>
+
+      <div class="card jail">
+        <h3>A jail that shows one project</h3>
+        <p>Every agent starts inside a bubblewrap sandbox. It sees its own project folder, the board's socket and its own
+          sign-in folder. Everything else in the home folder is not hidden from it; it is not there.</p>
+        <svg viewBox="0 0 360 300" role="img" aria-labelledby="jail-t">
+          <title id="jail-t">The home folder with everything dimmed except the agent's project, the board socket and its sign-in folder, which sit inside a lit jail outline.</title>
+          <rect x="6" y="6" width="348" height="288" rx="16" fill="#000" stroke="rgba(255,255,255,.14)"/>
+          <text x="22" y="32" fill="#8f8590" font-family="ui-monospace, monospace" font-size="12" letter-spacing="2">HOME FOLDER</text>
+          <g font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#6f6570" text-anchor="middle">
+            <rect x="22" y="46" width="100" height="40" rx="8" fill="#0b070b" stroke="rgba(255,255,255,.06)"/><text x="72" y="70">other projects</text>
+            <rect x="130" y="46" width="100" height="40" rx="8" fill="#0b070b" stroke="rgba(255,255,255,.06)"/><text x="180" y="70">keys, secrets</text>
+            <rect x="238" y="46" width="100" height="40" rx="8" fill="#0b070b" stroke="rgba(255,255,255,.06)"/><text x="288" y="70">documents</text>
+            <rect x="22" y="234" width="100" height="40" rx="8" fill="#0b070b" stroke="rgba(255,255,255,.06)"/><text x="72" y="258">dotfiles</text>
+            <rect x="130" y="234" width="100" height="40" rx="8" fill="#0b070b" stroke="rgba(255,255,255,.06)"/><text x="180" y="258">locked projects</text>
+            <rect x="238" y="234" width="100" height="40" rx="8" fill="#0b070b" stroke="rgba(255,255,255,.06)"/><text x="288" y="258">browser data</text>
+          </g>
+          <rect x="38" y="104" width="284" height="112" rx="14" fill="rgba(42,13,38,.7)" stroke="#e9a0de" stroke-opacity=".7" stroke-dasharray="6 5"/>
+          <text x="54" y="126" fill="#e9a0de" font-family="ui-monospace, monospace" font-size="11" letter-spacing="2">BWRAP JAIL</text>
+          <g font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#ffffff">
+            <rect x="54" y="138" width="112" height="60" rx="10" fill="rgba(255,255,255,.08)" stroke="rgba(255,255,255,.4)"/><text x="67" y="164" font-weight="700">this project</text><text x="67" y="183" font-size="11" fill="#c6bec3">read and write</text>
+            <rect x="176" y="138" width="64" height="60" rx="10" fill="rgba(255,255,255,.06)" stroke="rgba(255,255,255,.3)"/><text x="188" y="164">board</text><text x="188" y="183" font-size="11" fill="#c6bec3">socket</text>
+            <rect x="250" y="138" width="58" height="60" rx="10" fill="rgba(255,255,255,.06)" stroke="rgba(255,255,255,.3)"/><text x="259" y="164">sign-in</text><text x="259" y="183" font-size="11" fill="#c6bec3">its own</text>
+          </g>
+        </svg>
+        <ul class="gap-top">
+          <li><b>Jail Shell</b> opens a shell in the same jail, so the Owner sees exactly what an agent would.</li>
+          <li>Switching a project to run on the host asks first, and the choice is kept in a private file.</li>
+          <li>Locked projects appear by name only: never read, entered, handed to git or offered an agent. A test traces every
+            file access to prove it.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- (c) -->
+<section id="deck">
+  <div class="wrap">
+    <p class="eyebrow">03 · The Queue Deck</p>
+    <h2>Five columns, and work that dispatches itself</h2>
+    <p class="status live"><i></i>Live · running on the control board</p>
+    <p class="sub">Tasks can depend on other tasks. A dependent task waits as <code>STAGED</code>, and the moment the last thing
+      it needs lands it becomes <code>QUEUED</code>, its next ticket already issued. Agents waiting for work are woken by
+      events, not by polling.</p>
+
+    <div class="deck" role="region" aria-label="An example Queue Deck: five columns from staged to landed, with sample tasks in each.">
+      <div class="col"><h4>Staged / Queued <span>4</span></h4>
+        <div class="tcard"><b>T-0146</b><span class="pill wait">STAGED</span><span class="meta">fable · waits on T-0144</span></div>
+        <div class="tcard"><b>T-0145</b><span class="pill ready">READY</span><span class="meta">opus · ticket pre-staged</span></div>
+        <div class="tcard"><b>T-0147</b><span class="pill wait">STAGED</span><span class="meta">codex · waits on T-0145</span></div>
+      </div>
+      <div class="col"><h4>Building <span>1</span></h4>
+        <div class="tcard"><b>T-0144</b><span class="meta">fable · building 12m</span></div>
+      </div>
+      <div class="col"><h4>Stage 1 verify <span>1</span></h4>
+        <div class="tcard"><b>T-0143</b><span class="meta">verifier · 18 of 24 gates</span></div>
+      </div>
+      <div class="col"><h4>Stage 2 Head <span>1</span></h4>
+        <div class="tcard"><b>T-0142</b><span class="meta">Stage 1 PASS · Head review</span></div>
+      </div>
+      <div class="col"><h4>Landed <span>38</span></h4>
+        <div class="tcard"><b>T-0141</b><span class="meta">landed 9:14 PM</span></div>
+        <div class="tcard"><b>T-0140</b><span class="meta">landed 8:02 PM</span></div>
+      </div>
+    </div>
+    <p class="note">Sample tasks, to show the shape. On the board each card opens its dependencies, worktree, tickets and
+      message thread.</p>
+
+    <div class="grid three gap-top">
+      <div class="card">
+        <h3>Auto-unlock</h3>
+        <p>When a task lands, every staged task whose dependencies have all landed moves to the queue, with the builder's
+          next ticket ready to claim at that moment. Lanes can be paused and priorities raised; both are Owner actions and
+          need the code.</p>
+      </div>
+      <div class="card">
+        <h3>Woken in about 30 ms</h3>
+        <p>An agent waiting for work gets an answer the moment it is due. Measured on a temporary database: the verifier and
+          the Head both hear about a build roughly 30 milliseconds after it is submitted.</p>
+        <ul class="events" aria-label="Wake-up events">
+          <li>TICKET_READY</li><li>VERIFY_READY</li><li>HEAD_REVIEW_READY</li><li>LANE_PAUSED</li><li>ALL_DONE</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>The watchdog</h3>
+        <div class="badges"><span class="badge dead">DEAD</span><span class="badge idle">IDLE 6m</span><span class="badge loop">LOOP?</span></div>
+        <p>Dead means the process is gone while its ticket is open. Idle means its log, worktree, heartbeat and CPU have all
+          gone quiet; a long build counts as work. Loop means the same call failing again and again. The Owner and the Head
+          hear each once, with Nudge and Resume one click away. The board never types into an agent's terminal.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- (d) -->
+<section id="cockpit">
+  <div class="wrap">
+    <p class="eyebrow">04 · Mission control</p>
+    <h2>A 32-inch cockpit, and the mission at a glance</h2>
+    <p class="status live"><i></i>Live · clickable cockpit running on the 32-inch monitor</p>
+    <p class="sub">The board lives on a 32-inch 1080p monitor as a 160 × 39 terminal grid. It draws only the cells that changed,
+      in one synchronized write, so the screen never flickers or shows half a frame. Switch views below to inspect the live
+      Cockpit, Stage Queue and ambient scenes right inside the terminal frame.</p>
+
+    <div class="cockpit-controls">
+      <div class="mode-group" role="group" aria-label="Cockpit view mode">
+        <button type="button" class="mode-btn" data-cockpit-mode="cockpit" aria-pressed="true"><span class="k">1</span>Cockpit</button>
+        <button type="button" class="mode-btn" data-cockpit-mode="queue" aria-pressed="false"><span class="k">2</span>Stage Queue</button>
+        <button type="button" class="mode-btn" data-cockpit-mode="mission" aria-pressed="false"><span class="k">3</span>Mission Ambient</button>
+        <button type="button" class="mode-btn" data-cockpit-mode="planet" aria-pressed="false"><span class="k">4</span>Planet</button>
+        <button type="button" class="mode-btn" data-cockpit-mode="starfield" aria-pressed="false"><span class="k">5</span>Starfield</button>
+      </div>
+      <p class="mode-hint">Interactive preview · click a mode or focus and press <kbd>1</kbd>–<kbd>5</kbd></p>
+    </div>
+
+    <div class="term" id="cockpit-term" role="region" aria-label="Interactive 32-inch terminal cockpit preview">
+      <div class="bar">
+        <div class="chips">
+          <span>net <b>ONLINE</b></span>
+          <span>daemon <b>OK</b></span>
+          <span>gate <b>3-PARTY</b></span>
+          <span>vault <b>412 GB free</b></span>
+          <span>alerts <b>this copy</b></span>
+        </div>
+        <span class="mode-chip" id="cockpit-mode-label">VIEW · COCKPIT</span>
+      </div>
+      <div class="owner">
+        <span>▲ NEEDS OWNER · 1 root script staged · sha256 pinned · click to inspect</span>
+        <span class="d">160×39 · DEC 2026 sync</span>
+      </div>
+
+      <div class="stage">
+        <!-- View 1: Cockpit -->
+        <div class="tview" data-view="cockpit">
+          <div class="cols">
+            <div>
+              <div class="pane"><h5>PROJECTS</h5>
+                <div class="row"><span class="w">● nyxus-suxyn</span><span class="d">OS · GOV</span></div>
+                <div class="row"><span>control-hub</span><span class="d">JAIL · LIGHT</span></div>
+                <div class="row"><span>queue-deck</span><span class="d">JAIL · LIGHT</span></div>
+                <div class="row"><span class="d">locked project</span><span class="d">name only</span></div>
+              </div>
+              <div class="pane"><h5>SYSTEM</h5>
+                <div class="row"><span>NET</span><span>↓ 2.1 MB/s ↑ 140 KB/s</span></div>
+                <div class="row"><span>CPU</span><span><span class="meter"><i style="width:23%"></i></span> 23% 54°C</span></div>
+                <div class="row"><span>MEM</span><span>18.2 / 62 GB</span></div>
+                <div class="row"><span>GPU</span><span><span class="meter"><i style="width:31%"></i></span> 31% 61°C</span></div>
+              </div>
+            </div>
+            <div>
+              <div class="pane"><h5>AGENTS &amp; LANES</h5>
+                <div class="row"><span class="w">HEAD · lease 41m</span><span class="g">WORKING</span></div>
+                <div class="row"><span>FABLE · T-0144 · 12m</span><span class="g">WORKING</span></div>
+                <div class="row"><span>VERIFIER · T-0143</span><span class="c">VERIFYING</span></div>
+                <div class="row"><span>OPUS · waiting for T-0145</span><span class="a">IDLE 6m</span></div>
+              </div>
+              <div class="pane">
+                <h5>
+                  <span>MESSAGE BOARD</span>
+                  <span class="msg-tabs" role="group" aria-label="Filter terminal messages">
+                    <button type="button" class="msg-tab" data-msg-filter="all" aria-pressed="true">All</button>
+                    <button type="button" class="msg-tab" data-msg-filter="head" aria-pressed="false">Head</button>
+                    <button type="button" class="msg-tab" data-msg-filter="alerts" aria-pressed="false">Alerts</button>
+                    <button type="button" class="msg-tab" data-msg-filter="queue" aria-pressed="false">Queue</button>
+                  </span>
+                </h5>
+                <div class="row msg-row" data-msg-cat="head queue"><span><span class="d">9:14 PM</span> head: T-0141 landed</span><span class="g">✓</span></div>
+                <div class="row msg-row" data-msg-cat="head queue"><span><span class="d">9:20 PM</span> verifier → head: T-0142 Stage 1 PASS</span><span class="c">S1</span></div>
+                <div class="row msg-row" data-msg-cat="head"><span><span class="d">9:26 PM</span> head → fable: T-0144 is yours</span><span class="m">TK</span></div>
+                <div class="row msg-row" data-msg-cat="alerts"><span><span class="d">9:31 PM</span> watchdog: opus lane idle 6m on T-0145</span><span class="a">!</span></div>
+                <div class="row"><span class="d">▸ write as Owner… (M or Enter)</span><span></span></div>
+              </div>
+            </div>
+            <div>
+              <div class="pane"><h5>PIPELINE</h5>
+                <div class="row"><span>queued 4 · building 1</span><span></span></div>
+                <div class="row"><span>stage 1 · 1 · stage 2 · 1</span><span></span></div>
+                <div class="row"><span>landed</span><span class="w">38</span></div>
+              </div>
+              <div class="pane"><h5>USAGE · rolling 5 h</h5>
+                <div class="row"><span>Claude main</span><span class="m">▁▂▄▆█▅▃</span></div>
+                <div class="row"><span>Claude 2nd</span><span class="m">▁▁▂▃▂▂▁</span></div>
+              </div>
+              <div class="pane"><h5>ALERTS &amp; ACTIVITY</h5>
+                <div class="row"><span class="a">IDLE 6m · opus lane</span><span></span></div>
+                <div class="row"><span class="g">landed · T-0141</span><span></span></div>
+              </div>
+            </div>
+          </div>
+          <div class="term-foot">
+            <span><b>[L]</b> Launch · <b>[D]</b> Stage Queue · <b>[V]</b> Ambient · <b>[T]</b> Unlock Token · <b>[?]</b> Help</span>
+            <span>nyxus-suxyn · 3 active lanes</span>
+          </div>
+        </div>
+
+        <!-- View 2: Stage Queue -->
+        <div class="tview" data-view="queue" hidden>
+          <div class="tqueue">
+            <div class="tqcol">
+              <h5><span>STAGED / QUEUED</span><span class="w">4</span></h5>
+              <div class="tqitem hi"><span class="w">T-0145</span> <span class="g">READY</span><span class="subline">opus · ticket pre-staged</span><span class="subline">wake: TICKET_READY</span></div>
+              <div class="tqitem"><span class="w">T-0146</span> <span class="a">STAGED</span><span class="subline">fable · waits on T-0144</span><span class="subline">lock: design lane</span></div>
+              <div class="tqitem"><span class="w">T-0147</span> <span class="a">STAGED</span><span class="subline">codex · waits on T-0145</span></div>
+              <div class="tqitem"><span class="w">T-0148</span> <span class="r">HELD</span><span class="subline">needs Owner code</span></div>
+            </div>
+            <div class="tqcol">
+              <h5><span>BUILDING</span><span class="w">1</span></h5>
+              <div class="tqitem hi"><span class="w">T-0144</span> <span class="g">12m</span><span class="subline">fable · bwrap jail</span><span class="subline">branch: work/bar-rim</span><span class="subline">unlocks T-0146</span></div>
+            </div>
+            <div class="tqcol">
+              <h5><span>STAGE 1 VERIFY</span><span class="w">1</span></h5>
+              <div class="tqitem hi"><span class="w">T-0143</span> <span class="c">18/24</span><span class="subline">verifier · read-only</span><span class="subline">clean worktree check</span><span class="subline">wake latency: 29 ms</span></div>
+            </div>
+            <div class="tqcol">
+              <h5><span>STAGE 2 HEAD</span><span class="w">1</span></h5>
+              <div class="tqitem hi"><span class="w">T-0142</span> <span class="g">S1 PASS</span><span class="subline">head · lease 41m left</span><span class="subline">merge: --no-ff ready</span></div>
+            </div>
+            <div class="tqcol">
+              <h5><span>LANDED</span><span class="w">38</span></h5>
+              <div class="tqitem"><span class="w">T-0141</span> <span class="g">✓</span><span class="subline">landed 9:14 PM</span></div>
+              <div class="tqitem"><span class="w">T-0140</span> <span class="g">✓</span><span class="subline">landed 8:02 PM</span></div>
+              <div class="tqitem"><span class="w">T-0139</span> <span class="g">✓</span><span class="subline">landed 6:48 PM</span></div>
+            </div>
+          </div>
+          <div class="term-foot">
+            <span><b>[Enter]</b> Inspect deps · <b>[P]</b> Pause lane (Owner code) · <b>[↑/↓]</b> Raise priority · <b>[D]</b> Cockpit</span>
+            <span>auto-unlock ON · event wake ~30 ms</span>
+          </div>
+        </div>
+
+        <!-- View 3: Mission Ambient -->
+        <div class="tview" data-view="mission" hidden>
+          <div class="tamb">
+            <div class="hero-box">
+              <h5><span>SCENE 01 · MISSION PROGRESS</span><span class="w">38 / 52 LANDED (73%) · ETA ~2d 4h</span></h5>
+              <pre class="ascii-art" aria-label="Mission progress terminal burn-up chart">
+<span class="core">PROGRESS  [██████████████████████████████████░░░░░░░░░░]  73%</span>
+
+  52 ┤                                          <span class="ring">╭── landed (38)</span>
+  40 ┤                                  <span class="ring">╭──────╯</span>
+  28 ┤                       <span class="ring">╭─────────╯</span>   <span class="dim-star">╌╌╌ remaining (14)</span>
+  16 ┤           <span class="ring">╭──────────╯</span>         <span class="dim-star">╌╌╌╌╌╌╌╌</span>
+   4 ┤  <span class="ring">╭───────╯</span>       <span class="dim-star">╌╌╌╌╌╌╌╌╌╌╌╌╌</span>
+   0 └────┴────┴────┴────┴────┴────┴────┴────┴────┴────
+     d1   d2   d3   d4   d5   d6   d7   d8   d9   d10</pre>
+              <div class="row">
+                <span><span class="m">HEAD</span> ██████░░ <span class="g">WORK</span> · <span class="m">FABLE</span> ████████ <span class="g">WORK</span> · <span class="c">VERIFY</span> █████░░░</span>
+                <span class="d">24 fps ambient</span>
+              </div>
+            </div>
+            <div>
+              <div class="pane"><h5>HEAD LEASE</h5>
+                <div class="row"><span class="w">gemini-head</span><span class="g">ACTIVE</span></div>
+                <div class="row"><span>lease remaining</span><span class="w">41m 18s</span></div>
+                <div class="row"><span>stage 2 queue</span><span class="m">1 awaiting merge</span></div>
+              </div>
+              <div class="pane"><h5>MACHINE VITALS</h5>
+                <div class="row"><span>CPU</span><span><span class="meter"><i style="width:23%"></i></span> 23% 54°C</span></div>
+                <div class="row"><span>GPU</span><span><span class="meter"><i style="width:31%"></i></span> 31% 61°C</span></div>
+                <div class="row"><span>MEM</span><span>18.2 / 62 GB</span></div>
+              </div>
+              <div class="pane"><h5>LIVE FEED</h5>
+                <div class="row"><span><span class="g">✓</span> T-0141 landed</span><span class="d">9:14 PM</span></div>
+                <div class="row"><span><span class="c">●</span> T-0142 Stage 1 PASS</span><span class="d">9:20 PM</span></div>
+                <div class="row"><span><span class="m">▸</span> T-0144 claimed fable</span><span class="d">9:26 PM</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="term-foot">
+            <span><b>[1–5]</b> Scene · <b>[Space]</b> Next scene · <b>[V]</b> Back to Cockpit · <b>[O]</b> Project Library</span>
+            <span>panels 1 Hz · hero 24 fps</span>
+          </div>
+        </div>
+
+        <!-- View 4: Planet Scene -->
+        <div class="tview" data-view="planet" hidden>
+          <div class="tamb">
+            <div class="hero-box">
+              <h5><span>SCENE 02 · PLANET (scenes/planet.py)</span><span class="d">banded ringed giant · obsidian &amp; plum</span></h5>
+              <pre class="ascii-art" id="planet-art" aria-label="Banded ringed planet rendered in terminal ASCII art">
+        <span class="dim-star">.</span>          <span class="star">*</span>              <span class="plum-star">·</span>                 <span class="dim-star">.</span>
+                 <span class="ring">_..---.._</span>                    <span class="star">.</span>
+               <span class="core">/:::===:::\</span>          <span class="dim-star">·</span>
+      <span class="ring">_..---''</span><span class="band">|::≈≈≈≈≈≈≈::|</span><span class="ring">''---.._</span>
+   <span class="ring">.-'  .·''</span> <span class="core">|::=========::|</span> <span class="ring">''·.  '-.</span>        <span class="plum-star">*</span>
+  <span class="ring">(  ·'   </span>  <span class="band">|:::~~~~~~~:::|</span>  <span class="ring">   '·  )</span>
+   <span class="ring">'-.  ''·.</span> <span class="core">\::=======::/</span> <span class="ring">.·''  .-'</span>    <span class="dim-star">.</span>
+      <span class="ring">''---.._</span><span class="band">'-..___..-'</span><span class="ring">_..---''</span>
+              <span class="ring">'''-----'''</span>          <span class="star">·</span>
+    <span class="plum-star">·</span>                  <span class="dim-star">.</span>                 <span class="star">.</span></pre>
+              <div class="row">
+                <span class="d">plugin: nyxus_board32/scenes/planet.py · hot-reloadable</span>
+                <span class="m" id="planet-phase">phase 01 · lit east</span>
+              </div>
+            </div>
+            <div>
+              <div class="pane"><h5>HEAD &amp; GATE</h5>
+                <div class="row"><span class="w">3-party gate</span><span class="g">ARMED</span></div>
+                <div class="row"><span>write gate</span><span class="a">OBSERVE</span></div>
+                <div class="row"><span>unlock tokens</span><span class="d">0 active</span></div>
+              </div>
+              <div class="pane"><h5>PIPELINE</h5>
+                <div class="row"><span>queued / building</span><span class="w">4 / 1</span></div>
+                <div class="row"><span>stage 1 / stage 2</span><span class="c">1 / 1</span></div>
+                <div class="row"><span>landed total</span><span class="g">38</span></div>
+              </div>
+              <div class="pane"><h5>VITALS</h5>
+                <div class="row"><span>CPU 23% · 54°C</span><span class="m">▂▃▂▃▄▃</span></div>
+                <div class="row"><span>GPU 31% · 61°C</span><span class="m">▃▃▄▃▃▄</span></div>
+                <div class="row"><span>NET ↓2.1M ↑140K</span><span class="g">UP</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="term-foot">
+            <span><b>nyxus-board-32 --scene planet</b> · synced to HDMI-A-1 at 94% cover</span>
+            <span>read-only ambient</span>
+          </div>
+        </div>
+
+        <!-- View 5: Starfield Scene -->
+        <div class="tview" data-view="starfield" hidden>
+          <div class="tamb">
+            <div class="hero-box">
+              <h5><span>SCENE 03 · STARFIELD (scenes/starfield.py)</span><span class="d">twinkling stars · plum dust · meteors</span></h5>
+              <pre class="ascii-art" id="starfield-art" aria-label="Twinkling obsidian and plum terminal starfield">
+  <span class="dim-star">·</span>      <span class="star">*</span>           <span class="plum-star">✦</span>       <span class="dim-star">.</span>          <span class="star">·</span>      <span class="dim-star">.</span>
+      <span class="dim-star">.</span>       <span class="dim-star">·</span>          <span class="star">.</span>        <span class="ring">╲</span>       <span class="plum-star">·</span>         <span class="star">*</span>
+  <span class="star">·</span>      <span class="plum-star">·</span>        <span class="star">*</span>        <span class="dim-star">·</span>       <span class="ring">╲</span>        <span class="dim-star">.</span>
+     <span class="dim-star">.</span>       <span class="star">·</span>        <span class="dim-star">.</span>       <span class="star">✦</span>     <span class="core">★</span>    <span class="dim-star">·</span>     <span class="plum-star">·</span>
+          <span class="plum-star">*</span>      <span class="dim-star">.</span>       <span class="dim-star">·</span>              <span class="star">.</span>        <span class="dim-star">.</span>
+  <span class="dim-star">.</span>    <span class="star">·</span>           <span class="dim-star">·</span>        <span class="plum-star">·</span>     <span class="star">*</span>        <span class="dim-star">·</span>     <span class="star">·</span>
+     <span class="star">*</span>       <span class="dim-star">.</span>        <span class="star">✦</span>      <span class="dim-star">.</span>       <span class="dim-star">·</span>    <span class="plum-star">✦</span>        <span class="dim-star">.</span>
+        <span class="dim-star">·</span>       <span class="plum-star">·</span>         <span class="dim-star">·</span>     <span class="star">.</span>             <span class="star">*</span></pre>
+              <div class="row">
+                <span class="d">plugin: nyxus_board32/scenes/starfield.py · zero flicker</span>
+                <span class="m" id="starfield-fps">ambient · calm drift</span>
+              </div>
+            </div>
+            <div>
+              <div class="pane"><h5>ACTIVE LANES</h5>
+                <div class="row"><span class="w">HEAD</span><span class="g">WORKING · 41m</span></div>
+                <div class="row"><span>FABLE</span><span class="g">T-0144 · 12m</span></div>
+                <div class="row"><span>VERIFIER</span><span class="c">T-0143 · S1</span></div>
+                <div class="row"><span>OPUS</span><span class="a">IDLE 6m</span></div>
+              </div>
+              <div class="pane"><h5>WATCHDOG &amp; JAIL</h5>
+                <div class="row"><span>bwrap sandbox</span><span class="g">ENFORCED</span></div>
+                <div class="row"><span>tmux survival</span><span class="g">ON</span></div>
+                <div class="row"><span>phone alerts</span><span class="d">OFF (opt-in)</span></div>
+              </div>
+              <div class="pane"><h5>RECENT</h5>
+                <div class="row"><span class="g">landed T-0141</span><span class="d">9:14 PM</span></div>
+                <div class="row"><span class="c">PASS T-0142</span><span class="d">9:20 PM</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="term-foot">
+            <span><b>nyxus-board-32 --scene starfield</b> · drop any .py or .txt in ~/.config/nyxus-board-32/scenes/</span>
+            <span>cell-diff renderer</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="sr-only" id="cockpit-announce" aria-live="polite"></p>
+    <p class="note">Interactive illustration with sample data. On the monitor it fills the 32-inch screen and every panel
+      shares the height it needs.</p>
+
+    <div class="grid lead gap-top">
+      <div class="card mission">
+        <h3>Mission Progress</h3>
+        <p>The ambient view opens on the mission: tasks landed out of the total, what remains, total project time, and an ETA
+          from the average gap between recent landings.</p>
+        <svg viewBox="0 0 640 250" role="img" aria-labelledby="mp-t">
+          <title id="mp-t">Sample mission: 38 of 52 tasks landed, 73 percent. Landings climb steadily across ten days while the remaining load falls.</title>
+          <defs>
+            <linearGradient id="mpbar" x1="0" x2="1"><stop offset="0" stop-color="#630e3c"/><stop offset="1" stop-color="#e9a0de"/></linearGradient>
+            <linearGradient id="mpfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9a0de" stop-opacity=".35"/><stop offset="1" stop-color="#630e3c" stop-opacity="0"/></linearGradient>
+          </defs>
+          <text x="0" y="18" fill="#ffffff" font-family="ui-monospace, monospace" font-size="15" font-weight="700">38 / 52 tasks landed (73%)</text>
+          <text x="640" y="18" fill="#c6bec3" font-family="ui-monospace, monospace" font-size="13" text-anchor="end">ETA ~2 d 4 h</text>
+          <rect x="0" y="30" width="640" height="12" rx="6" fill="rgba(255,255,255,.08)"/>
+          <rect x="0" y="30" width="467" height="12" rx="6" fill="url(#mpbar)"/>
+          <text x="0" y="64" fill="#c6bec3" font-family="ui-monospace, monospace" font-size="12">remaining · queued 4 · building 1 · verifying 2 · held 0</text>
+          <g stroke="rgba(255,255,255,.07)"><line x1="0" y1="90" x2="640" y2="90"/><line x1="0" y1="140" x2="640" y2="140"/><line x1="0" y1="190" x2="640" y2="190"/><line x1="0" y1="232" x2="640" y2="232"/></g>
+          <path d="M0 232 L64 222 L128 208 L192 200 L256 182 L320 170 L384 150 L448 134 L512 124 L576 108 L640 96 L640 232 Z" fill="url(#mpfill)"/>
+          <polyline points="0,232 64,222 128,208 192,200 256,182 320,170 384,150 448,134 512,124 576,108 640,96" fill="none" stroke="#e9a0de" stroke-width="2.5"/>
+          <polyline points="0,96 64,104 128,112 192,118 256,134 320,146 384,164 448,178 512,190 576,204 640,214" fill="none" stroke="#ffffff" stroke-opacity=".55" stroke-width="2" stroke-dasharray="5 5"/>
+          <text x="8" y="248" fill="#8f8590" font-family="ui-monospace, monospace" font-size="11">day 1</text>
+          <text x="632" y="248" fill="#8f8590" font-family="ui-monospace, monospace" font-size="11" text-anchor="end">day 10</text>
+          <text x="560" y="88" fill="#e9a0de" font-family="ui-monospace, monospace" font-size="11">landed</text>
+          <text x="548" y="228" fill="#ffffff" fill-opacity=".7" font-family="ui-monospace, monospace" font-size="11">remaining</text>
+        </svg>
+        <div class="lanes" aria-label="Sample lane activity">
+          <div class="lane"><span class="w">HEAD</span><span class="bar2"><i style="width:62%"></i></span><span class="word g">WORKING</span></div>
+          <div class="lane"><span class="w">FABLE</span><span class="bar2"><i style="width:84%"></i></span><span class="word g">WORKING</span></div>
+          <div class="lane"><span class="w">VERIFIER</span><span class="bar2"><i style="width:48%"></i></span><span class="word c">VERIFYING</span></div>
+          <div class="lane"><span class="w">OPUS</span><span class="bar2"><i style="width:8%"></i></span><span class="word a">IDLE</span></div>
+        </div>
+        <p class="note">Sample data, to show the shape.</p>
+      </div>
+      <div class="card">
+        <h3>Made for a wall, driven by keys</h3>
+        <ul>
+          <li><b>Three columns.</b> Projects and the machine; agents and the message board; the Head's lease clock, the
+            pipeline, what needs the Owner, usage and alerts.</li>
+          <li><b>Launch, jump, attach, resume.</b> Agents open in their own windows and can run inside tmux, so closing the
+            window or logging out does not stop them.</li>
+          <li><b>Usage from local logs only.</b> No sign-in file, API key or billing endpoint is read; the figures are an
+            estimate and say so.</li>
+          <li><b>Five scenes</b> for the ambient view: Mission, Planet, Starfield, Live Wave and Emblem, at 24 frames a
+            second while the panels redraw once a second.</li>
+          <li><b>Nothing leaves the machine</b> unless the Owner turns on phone alerts, which ship off.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- (e) -->
+<section id="pocket">
+  <div class="wrap">
+    <p class="eyebrow">05 · Nyxus Pocket</p>
+    <h2>The board in your pocket, with the same locks</h2>
+    <p class="status live"><i></i>Live · served privately over Tailscale Serve and installed on iPhone</p>
+    <p class="sub">A small web app the computer serves to the Owner's phone, for when the desk is out of reach. Added to the
+      home screen it opens full-screen like an app. Tap the four tabs inside the phone below to walk through Now, Agents,
+      Messages and Queue.</p>
+
+    <div class="grid lead">
+      <div class="phone-wrap">
+        <div class="phone" role="region" aria-label="Interactive preview of Nyxus Pocket on iPhone with four switchable tabs: Now, Agents, Messages and Queue">
+          <div class="screen">
+            <div class="island" aria-hidden="true"></div>
+            <div class="ptop"><b>Nyxus Pocket</b><span>● tailscale</span></div>
+            <div class="pbody">
+              <!-- Tab 1: Now -->
+              <div class="pview" data-pview="now">
+                <div class="pcard"><span class="k"><span>Needs you · 1</span><span class="r">HELD</span></span><span class="big">T-0146 is held</span><br />Waits for an unlock token for a locked path.</div>
+                <div class="pcard"><span class="k"><span>Release T-0146</span><span class="d">one-time code</span></span>Type the code the board shows on the desk.
+                  <div class="codes" id="pocket-codes" aria-label="Six-character Owner code preview"><i class="on">•</i><i class="on">•</i><i class="on">•</i><i></i><i></i><i></i></div>
+                  <button type="button" class="pbtn" id="pocket-release-btn">Release</button>
+                  <p class="pdemo-note" id="pocket-demo-note" aria-live="polite"></p>
+                </div>
+                <div class="pcard"><span class="k"><span>Pipeline</span><span class="d">nyxus-suxyn</span></span>
+                  <div class="counts"><span><b>4</b><small>QUEUED</small></span><span><b>1</b><small>BUILD</small></span><span><b>1</b><small>S1</small></span><span><b>1</b><small>S2</small></span><span><b>38</b><small>LANDED</small></span></div>
+                </div>
+              </div>
+
+              <!-- Tab 2: Agents -->
+              <div class="pview" data-pview="agents" hidden>
+                <div class="pcard">
+                  <span class="k"><span>HEAD · Gemini</span><span class="g">WORKING</span></span>
+                  <span class="big">Lease 41m left</span>
+                  <span class="small-meta">nyxus-suxyn · reviewing T-0142</span>
+                </div>
+                <div class="pcard">
+                  <span class="k"><span>FABLE · Builder</span><span class="g">WORKING</span></span>
+                  <span class="big">T-0144 · 12m active</span>
+                  <span class="small-meta">bwrap jail · tmux · work/bar-rim</span>
+                </div>
+                <div class="pcard">
+                  <span class="k"><span>VERIFIER · Sonnet</span><span class="c">VERIFYING</span></span>
+                  <span class="big">T-0143 · 18 / 24 gates</span>
+                  <span class="small-meta">read-only clean worktree</span>
+                </div>
+                <div class="pcard">
+                  <span class="k"><span>OPUS · Builder</span><span class="a">IDLE 6m</span></span>
+                  <span class="big">Waiting on T-0145</span>
+                  <span class="small-meta">launch &amp; resume stay off until enabled</span>
+                </div>
+              </div>
+
+              <!-- Tab 3: Messages -->
+              <div class="pview" data-pview="messages" hidden>
+                <div class="pcard">
+                  <span class="k"><span>Board thread</span><span class="m">All · Head</span></span>
+                  <div class="pmsg">
+                    <span class="ts">9:26 PM</span><b>head → fable</b><br />
+                    T-0144 ticket is live; stay inside the theme scope.
+                  </div>
+                  <div class="pmsg">
+                    <span class="ts">9:20 PM</span><b>verifier → head</b><br />
+                    T-0142 Stage 1 PASS (24/24 gates green).
+                  </div>
+                  <div class="pmsg">
+                    <span class="ts">9:14 PM</span><b>head</b><br />
+                    Landed T-0141 with <code>--no-ff</code>; auto-unlocked T-0145.
+                  </div>
+                </div>
+                <div class="pcomposer" aria-label="Owner reply composer preview">
+                  <span>Reply as Owner…</span>
+                  <span>SEND</span>
+                </div>
+              </div>
+
+              <!-- Tab 4: Queue -->
+              <div class="pview" data-pview="queue" hidden>
+                <div class="pcard">
+                  <span class="k"><span>Stage 2 · Head</span><span class="g">S1 PASS</span></span>
+                  <span class="big">T-0142 · Ready to land</span>
+                  <span class="small-meta">verified from clean copy</span>
+                </div>
+                <div class="pcard">
+                  <span class="k"><span>Stage 1 · Verify</span><span class="c">RUNNING</span></span>
+                  <span class="big">T-0143 · 18 of 24 gates</span>
+                  <span class="small-meta">independent read-only check</span>
+                </div>
+                <div class="pcard">
+                  <span class="k"><span>Building</span><span class="g">12m</span></span>
+                  <span class="big">T-0144 · fable lane</span>
+                  <span class="small-meta">unlocks T-0146 when landed</span>
+                </div>
+                <div class="pcard">
+                  <span class="k"><span>Pre-staged · Ready</span><span class="a">QUEUED</span></span>
+                  <span class="big">T-0145 · opus ticket issued</span>
+                  <span class="small-meta">T-0146 waits on T-0144 · T-0147 on T-0145</span>
+                </div>
+              </div>
+            </div>
+            <div class="ptabs" role="group" aria-label="Nyxus Pocket tabs">
+              <button type="button" data-pocket-tab="now" aria-pressed="true">Now</button>
+              <button type="button" data-pocket-tab="agents" aria-pressed="false">Agents</button>
+              <button type="button" data-pocket-tab="messages" aria-pressed="false">Messages</button>
+              <button type="button" data-pocket-tab="queue" aria-pressed="false">Queue</button>
+            </div>
+          </div>
+        </div>
+        <p class="mode-hint">Tap <b>Now</b>, <b>Agents</b>, <b>Messages</b> or <b>Queue</b> inside the phone</p>
+      </div>
+
+      <div class="card">
+        <h3>The rules it keeps</h3>
+        <ul>
+          <li><b>Tailscale only.</b> It listens on the computer itself and is reached privately through <code>tailscale serve</code>,
+            never exposed to the open internet. It refuses to start on any other address, or
+            without a PIN.</li>
+          <li><b>PIN with lockout.</b> Kept only as a salted scrypt hash. Five wrong tries lock sign-in for 5 minutes, then 10,
+            up to an hour. Sessions end after 12 idle hours.</li>
+          <li><b>One-time Owner codes.</b> Every Owner action runs the real Owner command on the computer. The phone shows the
+            board's prompt and passes on only what the Owner types; a wrong code changes nothing.</li>
+          <li><b>Unlock tokens never reach the phone.</b> It hears "done" or the error, never the token.</li>
+          <li><b>Root scripts are read-only.</b> The phone can read the file, its pinned SHA-256 and whether it still matches.
+            It can never run or approve one.</li>
+          <li><b>Off by default.</b> Reading is on once signed in; writing messages is on; starting agents and Owner actions
+            are off until the Owner turns them on. Agents it starts run only in tmux, inside their project's jail.</li>
+          <li><b>Web hygiene.</b> A host allow-list against DNS rebinding, CSRF header and same-site checks, an HttpOnly,
+            SameSite=Strict cookie, a strict Content-Security-Policy, and an audit log that never holds a PIN, code or
+            token.</li>
+        </ul>
+        <p class="note">See the dedicated <a href="https://joeythekidd.github.io/Nyxus-Suxyn/pocket/">Nyxus Pocket showcase</a> for the full phone companion tour.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- tests -->
+<section id="tests">
+  <div class="wrap">
+    <p class="eyebrow">06 · Proof</p>
+    <h2>Tested in throwaway worlds</h2>
+    <p class="sub">Every suite runs against its own board database and daemon, its own vault and settings folders, and
+      stand-ins for the window manager, GitHub and notifications. The first test checks that isolation before anything else
+      is trusted. Nothing is silenced: real exit codes, and stderr stays visible.</p>
+    <div class="grid two top">
+      <div class="card">
+        <p class="total">326</p>
+        <p>test cases across the two code bases, counted from the source (165 in the Control Hub and 161 in the board engine).
+          The board engine's 161 already contain the write gate's, so nothing is counted twice.</p>
+        <p>The cockpit is also driven in a real pseudo-terminal: keys, mouse clicks and wheel, resizes, and the terminal put
+          back after quit, crash, SIGTERM and SIGHUP.</p>
+      </div>
+      <div class="card scroll-x">
+        <table class="suite">
+          <thead><tr><th>Suite</th><th>Tests</th></tr></thead>
+          <tbody>
+            <tr><td>Cockpit: messages, Owner actions, alerts, watchdog, deck, mission</td><td>50</td></tr>
+            <tr><td>Desk: layout at five sizes, network, budgets, tmux agents</td><td>33</td></tr>
+            <tr><td>Nyxus Pocket over HTTP</td><td>26</td></tr>
+            <tr><td>Agent jail, against the real bwrap</td><td>25</td></tr>
+            <tr><td>Nyxus Pocket user service (unit &amp; reversible installer)</td><td>7</td></tr>
+            <tr><td>Public hygiene &amp; privlocks (path locks, zero leaks)</td><td>7</td></tr>
+            <tr><td>Showcase page (HTML balance, CSP, privacy &amp; live status)</td><td>6</td></tr>
+            <tr><td>Projects vault script</td><td>6</td></tr>
+            <tr><td>Stage Queue on the Queue Deck engine</td><td>5</td></tr>
+            <tr><td>Write gate</td><td>49</td></tr>
+            <tr><td>Write gate adapters for other AI tools</td><td>23</td></tr>
+            <tr><td>Queue Deck engine</td><td>35</td></tr>
+            <tr><td>Event wake-ups and claims</td><td>15</td></tr>
+            <tr><td>Board engine core</td><td>39</td></tr>
+            <tr class="sum"><td>Total</td><td>326</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- status -->
+<section id="status">
+  <div class="wrap">
+    <p class="eyebrow">07 · Where it stands</p>
+    <h2>What is live, and what is next</h2>
+    <div class="grid two">
+      <div class="card">
+        <h3>Live today</h3>
+        <ul>
+          <li>The three-party, two-stage gate, locks, scoped tickets and Owner codes: Nyxus Suxyn v1.0 was built through them.</li>
+          <li>The write gate in observe mode, logging every edit and shell decision across the connected AI tools.</li>
+          <li>The Queue Deck engine on the live control board, with dependencies, pre-staged tickets and event wake-ups.</li>
+          <li>The clickable Control Hub v2 cockpit on the 32-inch monitor, alongside the bubblewrap jail and watchdog.</li>
+          <li>Nyxus Pocket, served privately over Tailscale Serve and installed on iPhone, with a reversible systemd user service for reboot autostart.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Next</h3>
+        <ul>
+          <li>Promoting the write gate from observe to enforce after one clean day on live traffic.</li>
+          <li>Post-v1.0 roadmap work on Nyxus Suxyn and deeper multi-project automation across the control hub.</li>
+          <li>Expanded multi-project telemetry and plug-in ambient scenes across the Control Hub fleet.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- get it / quick start -->
+<section id="get">
+  <div class="wrap">
+    <p class="eyebrow">08 · Get it</p>
+    <h2>Quick Start on your own machine</h2>
+    <p class="sub">Python 3 standard library only, licensed GPL-3.0-or-later. Nothing phones home, nothing opens a public port,
+      and every installer prints a dry-run plan before touching a file.</p>
+
+    <div class="grid two">
+      <div class="card">
+        <span class="step-num">Step 1 · Clone</span>
+        <h3>Fetch the repository</h3>
+        <p>Clone from GitHub. Optional host tools: <code>bwrap</code> for the project jail, <code>tmux</code> for session
+          survival, <code>hyprctl</code> + <code>ghostty</code> for monitor pinning, and <code>nvidia-smi</code> for GPU
+          vitals.</p>
+        <div class="cmd-box">
+          <div class="cmd-head"><span>shell · clone</span><button type="button" class="copy-btn">Copy</button></div>
+          <pre><code>git clone https://github.com/Joeythekidd/Nyxus-Control-Hub.git
+cd Nyxus-Control-Hub</code></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <span class="step-num">Step 2 · 32-inch cockpit</span>
+        <h3>Launch here or enable autostart</h3>
+        <p>Test-drive directly in your current terminal (<code>Q</code> quits cleanly), or enable the login watcher to park
+          on workspace 9 and pin to <code>HDMI-A-1</code> whenever it connects.</p>
+        <div class="cmd-box">
+          <div class="cmd-head"><span>shell · cockpit</span><button type="button" class="copy-btn">Copy</button></div>
+          <pre><code>bin/nyxus-board-32 --here
+bin/nyxus-board-32 --autostart on</code></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <span class="step-num">Step 3 · Nyxus Pocket</span>
+        <h3>Configure PIN, user service &amp; Tailscale Serve</h3>
+        <p>Create your salted scrypt PIN, install the unprivileged systemd user unit (reversible with <code>--undo</code>),
+          and publish privately to your own tailnet on port <code>8377</code>.</p>
+        <div class="cmd-box">
+          <div class="cmd-head"><span>shell · pocket</span><button type="button" class="copy-btn">Copy</button></div>
+          <pre><code>bin/nyxus-board-32 --pocket-setup
+scripts/install-pocket-service.sh --apply
+tailscale serve --bg 8377</code></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <span class="step-num">Step 4 · Private path locks</span>
+        <h3>Keep sensitive folders name-only</h3>
+        <p>List one word or folder fragment per line in <code>~/.config/nyxus-board-32/locked-words.list</code> (mode
+          <code>0600</code>). Matching projects appear by name only — never read, entered, passed to git, or offered an
+          agent.</p>
+        <div class="cmd-box">
+          <div class="cmd-head"><span>shell · locked words</span><button type="button" class="copy-btn">Copy</button></div>
+          <pre><code>mkdir -p ~/.config/nyxus-board-32
+printf 'private-vault\nclient-secrets\n' &gt; ~/.config/nyxus-board-32/locked-words.list
+chmod 600 ~/.config/nyxus-board-32/locked-words.list</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card gap-top">
+      <span class="step-num">Watch · 60 FPS tours</span>
+      <h3>See it running on YouTube</h3>
+      <p>Plain watch links only — zero embedded players or third-party trackers, keeping this page strictly under
+        <code>default-src 'none'</code>.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://youtu.be/duV3TDRZ49k" rel="noopener">Control Hub v2 tour<small>60 FPS capture · 0:44</small></a>
+        <a class="btn" href="https://youtu.be/qmyNnICf97c" rel="noopener">Nyxus Suxyn v1.0 tour<small>desktop &amp; shell tour · 1:07</small></a>
+        <a class="btn" href="https://www.youtube.com/@NyxusSuxyn" rel="noopener">YouTube channel<small>@NyxusSuxyn</small></a>
+      </div>
+    </div>
+
+    <div class="card gap-top">
+      <span class="step-num">Step 5 · Verify locally</span>
+      <h3>Run the isolated test suite</h3>
+      <p>Every suite builds a throwaway board database, temporary vault and stubbed environment, so your live setup is never
+        touched.</p>
+      <div class="cmd-box">
+        <div class="cmd-head"><span>shell · tests</span><button type="button" class="copy-btn">Copy</button></div>
+        <pre><code>bash tests/run_all.sh</code></pre>
+      </div>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/Joeythekidd/Nyxus-Control-Hub">View on GitHub<small>Joeythekidd/Nyxus-Control-Hub</small></a>
+        <a class="btn" href="https://joeythekidd.github.io/Nyxus-Suxyn/">Explore Nyxus Suxyn<small>the OS built through this board</small></a>
+        <a class="btn" href="https://joeythekidd.github.io/Nyxus-Suxyn/pocket/">Nyxus Pocket<small>iPhone companion showcase</small></a>
+      </div>
+    </div>
+    <p class="sr-only" id="copy-announce" aria-live="polite"></p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><strong>Nyxus Control Hub</strong> · designed and directed by <strong>Joseph Anthony</strong>, built with Claude and
+      Gemini agents.</p>
+    <p>Licensed GPL-3.0-or-later. This page loads nothing from the internet: no fonts, no scripts, no tracking.</p>
+    <p><a href="https://github.com/Joeythekidd/Nyxus-Control-Hub">GitHub repository</a> ·
+      <a href="https://joeythekidd.github.io/Nyxus-Suxyn/">Nyxus Suxyn OS</a> ·
+      <a href="https://joeythekidd.github.io/Nyxus-Suxyn/pocket/">Nyxus Pocket</a> ·
+      <a href="https://youtu.be/duV3TDRZ49k" rel="noopener">Control Hub v2 tour (0:44)</a> ·
+      <a href="https://youtu.be/qmyNnICf97c" rel="noopener">Nyxus Suxyn v1.0 tour (1:07)</a> ·
+      <a href="https://www.youtube.com/@NyxusSuxyn" rel="noopener">@NyxusSuxyn</a>.</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // reading progress line
+  var bar = document.getElementById('progress');
+  function onScroll() {
+    var h = document.documentElement.scrollHeight - innerHeight;
+    bar.style.transform = 'scaleX(' + (h > 0 ? Math.min(1, scrollY / h) : 0) + ')';
+  }
+  addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  // mark the section in view in the nav
+  var links = Array.prototype.slice.call(document.querySelectorAll('nav a[href^="#"]'));
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        links.forEach(function (a) { a.setAttribute('aria-current', a.getAttribute('href') === '#' + e.target.id ? 'true' : 'false'); });
+      });
+    }, { rootMargin: '-45% 0px -50% 0px' });
+    document.querySelectorAll('main section[id]').forEach(function (s) { io.observe(s); });
+  }
+
+  // interactive 32-inch cockpit mode switcher
+  var modeBtns = Array.prototype.slice.call(document.querySelectorAll('[data-cockpit-mode]'));
+  var tviews = Array.prototype.slice.call(document.querySelectorAll('.tview[data-view]'));
+  var modeLabel = document.getElementById('cockpit-mode-label');
+  var cockpitAnnounce = document.getElementById('cockpit-announce');
+  var cockpitWrap = document.getElementById('cockpit');
+  var modeNames = {
+    cockpit: 'VIEW · COCKPIT',
+    queue: 'VIEW · STAGE QUEUE',
+    mission: 'VIEW · MISSION AMBIENT',
+    planet: 'SCENE · PLANET',
+    starfield: 'SCENE · STARFIELD'
+  };
+  var activeMode = 'cockpit';
+
+  function setCockpitMode(mode, announce) {
+    if (!modeNames[mode]) return;
+    activeMode = mode;
+    modeBtns.forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-cockpit-mode') === mode));
+    });
+    tviews.forEach(function (v) {
+      v.hidden = v.getAttribute('data-view') !== mode;
+    });
+    if (modeLabel) modeLabel.textContent = modeNames[mode];
+    if (announce && cockpitAnnounce) cockpitAnnounce.textContent = 'Switched cockpit preview to ' + modeNames[mode];
+  }
+
+  modeBtns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      setCockpitMode(b.getAttribute('data-cockpit-mode'), true);
+    });
+  });
+
+  if (cockpitWrap) {
+    cockpitWrap.addEventListener('keydown', function (ev) {
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      var map = { '1': 'cockpit', '2': 'queue', '3': 'mission', '4': 'planet', '5': 'starfield' };
+      if (map[ev.key]) {
+        setCockpitMode(map[ev.key], true);
+      }
+    });
+  }
+
+  // interactive message board channel filter inside Cockpit view
+  var msgTabs = Array.prototype.slice.call(document.querySelectorAll('[data-msg-filter]'));
+  var msgRows = Array.prototype.slice.call(document.querySelectorAll('.msg-row'));
+  msgTabs.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var filter = btn.getAttribute('data-msg-filter');
+      msgTabs.forEach(function (t) { t.setAttribute('aria-pressed', String(t === btn)); });
+      msgRows.forEach(function (r) {
+        var cats = (r.getAttribute('data-msg-cat') || '').split(' ');
+        r.hidden = filter !== 'all' && cats.indexOf(filter) === -1;
+      });
+    });
+  });
+
+  // gentle live ambient motion for Planet & Starfield (strictly respects prefers-reduced-motion)
+  var planetPhaseEl = document.getElementById('planet-phase');
+  var starfieldArt = document.getElementById('starfield-art');
+  if (!reduce && (planetPhaseEl || starfieldArt)) {
+    var phases = ['phase 01 · lit east', 'phase 02 · twilight band', 'phase 03 · ring glint', 'phase 04 · plum limb'];
+    var phaseIdx = 0;
+    setInterval(function () {
+      if (activeMode === 'planet' && planetPhaseEl) {
+        phaseIdx = (phaseIdx + 1) % phases.length;
+        planetPhaseEl.textContent = phases[phaseIdx];
+      }
+      if (activeMode === 'starfield' && starfieldArt) {
+        var spans = starfieldArt.querySelectorAll('span');
+        if (spans.length) {
+          var pick = spans[Math.floor(Math.random() * spans.length)];
+          var prev = pick.style.opacity;
+          pick.style.opacity = prev === '0.35' ? '1' : '0.35';
+        }
+      }
+    }, 1100);
+  }
+
+  // interactive Nyxus Pocket tabs
+  var pocketBtns = Array.prototype.slice.call(document.querySelectorAll('[data-pocket-tab]'));
+  var pocketViews = Array.prototype.slice.call(document.querySelectorAll('.pview[data-pview]'));
+  pocketBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var target = btn.getAttribute('data-pocket-tab');
+      pocketBtns.forEach(function (b) { b.setAttribute('aria-pressed', String(b === btn)); });
+      pocketViews.forEach(function (v) { v.hidden = v.getAttribute('data-pview') !== target; });
+    });
+  });
+
+  // interactive Release demo button inside Pocket "Now" tab
+  var releaseBtn = document.getElementById('pocket-release-btn');
+  var codesWrap = document.getElementById('pocket-codes');
+  var demoNote = document.getElementById('pocket-demo-note');
+  var demoArmed = false;
+  if (releaseBtn && codesWrap && demoNote) {
+    releaseBtn.addEventListener('click', function () {
+      demoArmed = !demoArmed;
+      var slots = codesWrap.querySelectorAll('i');
+      for (var i = 0; i < slots.length; i++) {
+        var filled = demoArmed ? true : i < 3;
+        slots[i].className = filled ? 'on' : '';
+        slots[i].textContent = filled ? '•' : '';
+      }
+      releaseBtn.textContent = demoArmed ? 'Reset preview' : 'Release';
+      demoNote.textContent = demoArmed ? 'Preview only — real phone runs nyx-board owner' : '';
+    });
+  }
+
+  // copy buttons for Quick Start commands
+  var copyAnnounce = document.getElementById('copy-announce');
+  Array.prototype.slice.call(document.querySelectorAll('.copy-btn')).forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var box = btn.closest('.cmd-box');
+      var codeEl = box ? box.querySelector('pre code') : null;
+      if (!codeEl) return;
+      var text = codeEl.textContent || '';
+      function done() {
+        btn.textContent = 'Copied ✓';
+        btn.classList.add('copied');
+        if (copyAnnounce) copyAnnounce.textContent = 'Command copied to clipboard';
+        setTimeout(function () {
+          btn.textContent = 'Copy';
+          btn.classList.remove('copied');
+        }, 1800);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {
+          fallbackCopy(text, done);
+        });
+      } else {
+        fallbackCopy(text, done);
+      }
+    });
+  });
+
+  function fallbackCopy(text, cb) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    cb();
+  }
+
+  // twinkling stars over the hero
+  var cv = document.querySelector('canvas.stars');
+  if (!cv || !cv.getContext) return;
+  var ctx = cv.getContext('2d'), stars = [], w = 0, h = 0, dpr = 1, running = true, raf = 0;
+  function seed() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    w = cv.clientWidth; h = cv.clientHeight;
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    var n = Math.round(w * h / 5200); stars = [];
+    for (var i = 0; i < n; i++) {
+      stars.push({ x: Math.random() * w, y: Math.random() * h, r: Math.random() * 1.1 + .25,
+                   p: Math.random() * Math.PI * 2, s: .4 + Math.random() * 1.4, plum: Math.random() < .12 });
+    }
+  }
+  function draw(t) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    for (var i = 0; i < stars.length; i++) {
+      var s = stars[i], a = reduce ? .7 : .35 + .65 * (.5 + .5 * Math.sin(s.p + t * .001 * s.s));
+      ctx.globalAlpha = a * (1 - s.y / h * .55);
+      ctx.fillStyle = s.plum ? '#e9a0de' : '#ffffff';
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  function loop(t) { draw(t); if (running && !reduce) raf = requestAnimationFrame(loop); }
+  seed(); draw(0);
+  if (!reduce) raf = requestAnimationFrame(loop);
+  var rt; addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { seed(); draw(performance.now()); }, 150); });
+  if ('IntersectionObserver' in window && !reduce) {
+    new IntersectionObserver(function (e) {
+      var vis = e[0].isIntersecting;
+      if (vis && !running) { running = true; raf = requestAnimationFrame(loop); }
+      if (!vis) { running = false; cancelAnimationFrame(raf); }
+    }).observe(cv);
+  }
+})();
+</script>
+</body>
+</html>

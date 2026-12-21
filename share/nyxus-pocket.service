@@ -1,0 +1,26 @@
+# Nyxus Pocket: loopback-only phone companion for the Nyxus Control Board.
+#
+# Listens strictly on 127.0.0.1:8377. Reach it privately on your tailnet with:
+#   tailscale serve --bg 8377
+# Configure a PIN first with:
+#   nyxus-board-32 --pocket-setup
+
+[Unit]
+Description=Nyxus Pocket (Nyxus Control Board phone companion on 127.0.0.1:8377)
+After=basic.target
+ConditionPathExists=%h/.config/nyxus-board-32/pocket.json
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/nyxus-board-32 --pocket --listen 127.0.0.1:8377
+WorkingDirectory=%h
+Environment="PYTHONUNBUFFERED=1" "PYTHONDONTWRITEBYTECODE=1"
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

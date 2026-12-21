@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# nyxus-board-32 — the Nyxus Control Board for the 32-inch monitor.
+#
+#   nyxus-board-32            pin it, detached, onto HDMI-A-1 (94% cover)
+#   nyxus-board-32 --here     run it in this terminal
+#   nyxus-board-32 --stop     take the pinned board down
+#   nyxus-board-32 --help     everything else
+#
+# Standalone and read-only. It reads the live board through
+# `nyx-board --json` and never writes to it or to any Nyxus repo.
+set -euo pipefail
+ROOT="$(cd "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONDONTWRITEBYTECODE=1
+exec python3 -P -m nyxus_board32.launcher "$@"

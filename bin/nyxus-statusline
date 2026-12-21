@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""nyxus-statusline — a Claude Code statusLine command that also feeds the board.
+
+Claude Code runs the configured statusLine command and hands it a JSON
+description of the session on stdin (the official, documented interface).
+This script does two things with it:
+
+  1. writes the session's model, context %, token counts and folder to
+     $XDG_RUNTIME_DIR/nyxus-board-32/statusline/<session>.json, where the
+     Control Board reads it to show live context % on each Claude lane;
+  2. prints one status line for Claude Code to show.
+
+It reads nothing else: no sign-in file, no token, no network. Fields that
+are missing (they are, early in a session) are simply left out. It never
+fails loudly: a status line must not break the session it reports on.
+
+Opt in by adding this to ~/.claude/settings.json (see docs/COCKPIT-V2.md):
+
+    "statusLine": {"type": "command",
+                   "command": "~/Projects/nyxus-board-32-v2/bin/nyxus-statusline",
+                   "padding": 0}
+"""
+import json
+import os
+import re
+import sys
+import time
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from nyxus_board32 import privlocks  # noqa: E402
+
+
+def main() -> int:
+    try:
+        d = json.load(sys.stdin)
+    except Exception:
+        return 0
+    if not isinstance(d, dict):
+        return 0
+
+    def get(*path, default=None):
+        cur = d
+        for p in path:
+            if not isinstance(cur, dict):
+                return default
+            cur = cur.get(p)
+        return default if cur is None else cur
+
+    cwd = str(get("workspace", "current_dir") or get("cwd") or "")
+    sid = re.sub(r"[^A-Za-z0-9._-]", "_", str(get("session_id") or ""))[:80]
+    model = str(get("model", "display_name") or get("model", "id") or "")
+    size = get("context_window", "context_window_size")
+    used = get("context_window", "used_percentage")
+    tin, tout = get("context_window", "total_input_tokens"), get("context_window", "total_output_tokens")
+    cur = get("context_window", "current_usage", default={}) or {}
+    in_ctx = None
+    if isinstance(cur, dict) and cur:
+        in_ctx = sum(int(cur.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                    "cache_read_input_tokens"))
+    full = round(in_ctx * 100 / size, 1) if in_ctx is not None and size else None
+    conf = os.environ.get("CLAUDE_CONFIG_DIR") or ""
+    transcript = str(get("transcript_path") or "")
+    account = "2nd" if "claude-ultra" in conf else "main" if conf else ""
+    rec = {
+        "session": sid, "name": get("session_name"), "cwd": cwd, "project_dir": get("workspace", "project_dir"),
+        "model": model, "model_id": get("model", "id"), "account": account, "transcript_path": transcript,
+        "context_pct": used, "context_full_pct": full, "context_size": size, "context_tokens": in_ctx,
+        "input_tokens": tin, "output_tokens": tout, "cost_usd": get("cost", "total_cost_usd"),
+        "five_hour_pct": get("rate_limits", "five_hour", "used_percentage"),
+        "five_hour_resets": get("rate_limits", "five_hour", "resets_at"),
+        "seven_day_pct": get("rate_limits", "seven_day", "used_percentage"),
+        "seven_day_resets": get("rate_limits", "seven_day", "resets_at"),
+        "role": os.environ.get("NYXUS_AGENT_ROLE"), "jail_project": os.environ.get("NYXUS_JAIL_PROJECT"),
+        "updated": time.time(), "pid": os.getppid(),
+    }
+    locked = privlocks.is_locked_path(cwd) or privlocks.is_locked_path(transcript)
+    if sid and not locked:
+        base = os.environ.get("NYXUS_BOARD32_STATUSLINE") or os.path.join(
+            os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/nyxus-board-32-{os.getuid()}", "nyxus-board-32", "statusline")
+        try:
+            os.makedirs(base, mode=0o700, exist_ok=True)
+            tmp = os.path.join(base, f".{sid}.{os.getpid()}.tmp")
+            with open(tmp, "w") as f:
+                json.dump(rec, f)
+            os.replace(tmp, os.path.join(base, sid + ".json"))
+            now = time.time()
+            for n in os.listdir(base):          # sessions that ended a day ago
+                p = os.path.join(base, n)
+                if n.endswith(".json") and now - os.stat(p).st_mtime > 86400:
+                    os.unlink(p)
+        except OSError:
+            pass
+
+    bits = [model or "Claude"]
+    if used is not None:
+        try:
+            pct = float(used)
+            cells = max(0, min(10, round(pct / 10)))
+            bits.append(f"ctx {'█' * cells}{'░' * (10 - cells)} {pct:.0f}%")
+        except (TypeError, ValueError):
+            pass
+    if rec["five_hour_pct"] is not None:
+        bits.append(f"5h {float(rec['five_hour_pct']):.0f}%")
+    if rec["seven_day_pct"] is not None:
+        bits.append(f"7d {float(rec['seven_day_pct']):.0f}%")
+    if cwd:
+        bits.append(os.path.basename(cwd.rstrip("/")) or cwd)
+    if os.environ.get("NYXUS_JAIL"):
+        bits.append("JAIL")
+    try:
+        print("  ·  ".join(bits))
+    except OSError:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        sys.exit(0)

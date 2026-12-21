@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# nyxus-wake — see nyxus_board32/wake.py
+set -euo pipefail
+ROOT="$(cd "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONDONTWRITEBYTECODE=1
+exec python3 -P -m nyxus_board32.wake "$@"

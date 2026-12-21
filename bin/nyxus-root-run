@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# nyxus-root-run — look at a staged root script before anything runs as root.
+#
+#   nyxus-root-run --sha256 HASH [--offer-apply] SCRIPT
+#
+# Opened in a visible terminal by the board when the Owner asks for it.
+#   1. Checks the file still has the SHA-256 that was staged. A mismatch stops here.
+#   2. Runs SCRIPT --dry-run as you (no root).
+#   3. With --offer-apply only: asks you to type APPLY, then runs
+#      `sudo SCRIPT --apply`. sudo asks for your password itself, in this
+#      window. Anything else typed runs nothing.
+# It never runs sudo without that typed word.
+set -uo pipefail
+SUDO="${NYXUS_BOARD32_SUDO:-sudo}"
+want="" offer=0 script=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sha256) want="${2:-}"; shift 2 ;;
+    --offer-apply) offer=1; shift ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) script="$1"; shift ;;
+  esac
+done
+hold() { [ -t 0 ] && { printf '\nPress Enter to close. '; read -r _ || true; }; }
+if [ -z "$script" ] || [ -z "$want" ]; then echo "usage: nyxus-root-run --sha256 HASH [--offer-apply] SCRIPT" >&2; exit 2; fi
+case "$script" in *[Kk][Uu][Ss][Aa][Ll]*) echo "refused: locked path" >&2; exit 3 ;; esac
+if [ ! -f "$script" ]; then echo "refused: $script is not there" >&2; hold; exit 3; fi
+have="$(sha256sum -- "$script" | cut -d' ' -f1)"
+echo "script   $script"
+echo "staged   $want"
+echo "on disk  $have"
+if [ "$have" != "$want" ]; then
+  echo
+  echo "REFUSED: the file changed after it was staged. Nothing was run." >&2
+  hold; exit 4
+fi
+echo "         the hashes match"
+echo
+echo "── $script --dry-run (as you, no root) ──"
+"$script" --dry-run; rc=$?
+echo "── dry run ended (exit $rc) ──"
+if [ "$offer" != 1 ]; then hold; exit "$rc"; fi
+if [ "$rc" != 0 ]; then echo "The dry run failed, so --apply is not offered."; hold; exit "$rc"; fi
+echo
+echo "To run it for real:  $SUDO $script --apply"
+printf 'Type APPLY to run that now (anything else cancels): '
+read -r word || word=""
+if [ "$word" != "APPLY" ]; then echo "Cancelled. Nothing was run as root."; hold; exit 0; fi
+# Hash again: the answer above took time.
+if [ "$(sha256sum -- "$script" | cut -d' ' -f1)" != "$want" ]; then
+  echo "REFUSED: the file changed while you were deciding." >&2; hold; exit 4
+fi
+"$SUDO" "$script" --apply; rc=$?
+echo "── apply ended (exit $rc). Record it on the board: nyx-board owner decide-root <ROOT-id> APPLIED ──"
+hold; exit "$rc"

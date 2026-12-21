@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# nyxus-agent-jail — run one AI agent inside a bubblewrap sandbox that can
+# see exactly one project folder. See  nyxus-agent-jail --help.
+#
+# No root, no sudo: bubblewrap builds the sandbox as you.
+set -euo pipefail
+ROOT="$(cd "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONDONTWRITEBYTECODE=1
+exec python3 -P -m nyxus_board32.jail "$@"
