@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""nyx-board-wait — zero-token, zero-stall wait helper for autonomous workers.
+
+Blocks until this worker's lane has something to do, then prints one JSON object
+and exits 0. It returns the instant the board changes (no polling gap): the
+daemon holds the call open and answers when a build is submitted, a Stage 1
+verdict passes, or a landing unlocks a pre-staged ticket.
+
+Lanes
+  <builder lane>  e.g. opus, fable, codex: the lane's next READY pre-staged builder
+                  ticket (ISSUED, its task QUEUED, lane not paused). With --claim
+                  the ticket is taken atomically for --agent-id / --model.
+  verifier        a build was submitted and awaits Stage 1 verification.
+  head            a task passed Stage 1 and awaits the Head's Stage 2 review + landing.
+  any             a ready builder ticket in any lane that is not paused.
+
+Statuses (field "status")
+  TICKET_READY        a ticket to work on ("claimed": true when --claim took it)
+  VERIFY_READY        verifier lane: a build awaits Stage 1 but no verifier ticket exists yet
+  HEAD_REVIEW_READY   head lane: a task awaits Stage 2 review and landing
+  ALL_DONE            every task of this lane is LANDED or SUPERSEDED
+  LANE_PAUSED         the Owner paused the lane; nothing was handed out (call again)
+  WAIT_AGAIN          nothing yet when the timeout ran out (call again)
+  ERROR               the board refused the request (exit code 1)
+
+Which board: the `nyx-board` beside this script, or the one named by NYX_BOARD_CLI.
+Which database: whatever that CLI resolves, so NYX_BOARD_HOME / NYX_BOARD_DB /
+NYX_BOARD_SOCKET are honoured. Default project: NYX_BOARD_PROJECT, else the project
+the current git repo is bound to (its nyxus-board.json, written by
+`nyx-board project add` / `nyx-board install-hooks`); otherwise pass --project.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+READY = {"TICKET_READY", "VERIFY_READY", "HEAD_REVIEW_READY", "ALL_DONE"}
+ROLE_LANES = {"verifier", "head"}
+
+
+def _cli_command() -> list[str]:
+    """The nyx-board to talk to: $NYX_BOARD_CLI if set, else the one beside this script."""
+    override = os.environ.get("NYX_BOARD_CLI", "").strip()
+    if override:
+        return shlex.split(override)
+    return [str(Path(__file__).resolve().parent / "nyx-board")]
+
+
+def _run_cli(args: list[str], *, timeout: float | None = None) -> tuple[int, Any, str]:
+    """Run `nyx-board --json <args>`; returns (exit code, parsed stdout or None, stderr)."""
+    try:
+        proc = subprocess.run(
+            [*_cli_command(), "--json", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except FileNotFoundError as exc:
+        return 127, None, str(exc)
+    except subprocess.TimeoutExpired:
+        return 124, None, "nyx-board did not answer in time"
+    try:
+        parsed = json.loads(proc.stdout) if proc.stdout.strip() else None
+    except json.JSONDecodeError:
+        parsed = None
+    return proc.returncode, parsed, proc.stderr
+
+
+def _emit(obj: dict[str, Any]) -> None:
+    print(json.dumps(obj, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Fallback for a board that predates the Queue Deck (no `queue wait` verb):
+# the original 5-second polling loop, kept so this script keeps working against
+# an older nyx-board during a cutover. Lanes there mean: fable = tasks tagged
+# fable, opus = tasks with no specialist tag.
+# ---------------------------------------------------------------------------
+
+def _legacy_matches(ticket: dict[str, Any], lane: str) -> bool:
+    if lane == "verifier":
+        return ticket.get("role") == "verifier" and ticket.get("status") == "ISSUED"
+    if ticket.get("role") != "builder" or ticket.get("status") != "ISSUED":
+        return False
+    if lane == "any":
+        return True
+    if lane == "opus":
+        return not ticket.get("specialist_tag")
+    return ticket.get("specialist_tag") == lane
+
+
+def _legacy_remaining(tasks: list[dict[str, Any]], lane: str) -> list[dict[str, Any]]:
+    out = []
+    for t in tasks:
+        if t.get("state") in {"LANDED", "SUPERSEDED"}:
+            continue
+        if lane in ("verifier", "any", "head"):
+            out.append(t)
+        elif lane == "opus" and not t.get("specialist_tag"):
+            out.append(t)
+        elif t.get("specialist_tag") == lane:
+            out.append(t)
+    return out
+
+
+def _legacy_wait(args: argparse.Namespace) -> int:
+    deadline = time.monotonic() + max(1.0, args.timeout)
+    while True:
+        _, tickets, _ = _run_cli(["ticket", "list", "--project", args.project, "--status", "ISSUED"], timeout=30)
+        matching = [tk for tk in (tickets if isinstance(tickets, list) else []) if _legacy_matches(tk, args.lane)]
+        if matching:
+            matching.sort(key=lambda tk: (-int(tk.get("cycle_number") or 1), str(tk.get("id") or "")))
+            _, feed, _ = _run_cli(["feed", "--project", args.project, "--limit", "6"], timeout=30)
+            _emit(
+                {
+                    "status": "TICKET_READY",
+                    "lane": args.lane,
+                    "claimed": False,
+                    "recommended_ticket": matching[0],
+                    "all_matching_tickets": [m["id"] for m in matching],
+                    "recent_messages": (feed if isinstance(feed, list) else [])[-4:],
+                    "legacy_polling": True,
+                }
+            )
+            return 0
+        _, tasks, _ = _run_cli(["task", "list", "--project", args.project], timeout=30)
+        tasks = tasks if isinstance(tasks, list) else []
+        rem = _legacy_remaining(tasks, args.lane)
+        if tasks and not rem:
+            _emit({"status": "ALL_DONE", "lane": args.lane, "legacy_polling": True})
+            return 0
+        if time.monotonic() >= deadline:
+            _emit(
+                {
+                    "status": "WAIT_AGAIN",
+                    "lane": args.lane,
+                    "remaining_lane_tasks": len(rem),
+                    "note": "No ISSUED ticket yet (Head/verifiers still working). Call nyx-board-wait again.",
+                    "legacy_polling": True,
+                }
+            )
+            return 0
+        time.sleep(max(1.0, args.interval))
+
+
+def _bound_project() -> str | None:
+    """The project id the current git repo is bound to, if any (never raises)."""
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    binding = Path(proc.stdout.strip()).resolve() / "nyxus-board.json"
+    try:
+        data = json.loads(binding.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    pid = data.get("project_id") if isinstance(data, dict) else None
+    return pid if isinstance(pid, str) and pid else None
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(
+        description="Wait until a nyxus-board lane has something to do; returns the instant it does."
+    )
+    p.add_argument("--project", default=os.environ.get("NYX_BOARD_PROJECT") or _bound_project(),
+                   help="Board project (default: NYX_BOARD_PROJECT, else this git repo's nyxus-board.json binding)")
+    p.add_argument("--lane", required=True, help="Builder lane (opus, fable, codex, ...), or verifier, head, any")
+    p.add_argument("--timeout", type=float, default=420.0, help="Seconds before answering WAIT_AGAIN (default 420)")
+    p.add_argument("--claim", action="store_true", help="Take the ready ticket atomically (needs --agent-id and --model)")
+    p.add_argument("--agent-id", help="Your agent id (with --claim)")
+    p.add_argument("--model", help="Your model (with --claim)")
+    p.add_argument("--specialist", help="Specialist tag you declare (with --claim, for specialist lanes such as fable)")
+    p.add_argument("--waiver-token", help="Owner waive_stage1_3party token (verifier lane, with --claim)")
+    p.add_argument("--since", type=int, help="'cursor' from an earlier answer: only report wake-ups newer than it")
+    p.add_argument(
+        "--interval",
+        type=float,
+        default=5.0,
+        help="Polling interval, used only against an older nyx-board without `queue wait` (default 5)",
+    )
+    args = p.parse_args()
+    args.lane = args.lane.strip().lower()
+    if not args.project:
+        p.error("no project: pass --project, set NYX_BOARD_PROJECT, or run inside a repo registered with "
+                "`nyx-board project add` (or `nyx-hub-init`)")
+
+    if args.claim and (not args.agent_id or not args.model):
+        p.error("--claim needs both --agent-id and --model")
+    if args.claim and args.lane == "head":
+        p.error("--claim does not apply to the head lane")
+
+    cmd = ["queue", "wait", "--project", args.project, "--lane", args.lane]
+    if args.claim:
+        cmd += ["--claim", "--agent-id", args.agent_id, "--model", args.model]
+        if args.specialist:
+            cmd += ["--specialist", args.specialist]
+        if args.waiver_token:
+            cmd += ["--waiver-token", args.waiver_token]
+    if args.since is not None:
+        cmd += ["--since", str(args.since)]
+
+    deadline = time.monotonic() + max(0.0, args.timeout)
+    last_pending: dict[str, Any] | None = None
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        code, res, err = _run_cli([*cmd, "--timeout", f"{remaining:.3f}"], timeout=remaining + 60.0)
+
+        if code == 0 and isinstance(res, dict) and "status" in res:
+            if res["status"] in READY or time.monotonic() >= deadline:
+                _emit(res)
+                return 0
+            last_pending = res
+            continue
+
+        if code == 2 and res is None:
+            # argparse refused `queue wait`: this nyx-board predates the Queue Deck.
+            if args.claim or args.lane == "head" or args.since is not None:
+                _emit(
+                    {
+                        "status": "ERROR",
+                        "lane": args.lane,
+                        "error": {
+                            "code": "QUEUE_DECK_UNAVAILABLE",
+                            "message": "This nyx-board has no `queue wait` verb, so --claim, --since and "
+                            "the head lane are not available. " + err.strip()[-300:],
+                        },
+                    }
+                )
+                return 1
+            return _legacy_wait(args)
+
+        error = res.get("error") if isinstance(res, dict) and isinstance(res.get("error"), dict) else None
+        transient = code in (124, 127) or (error is not None and error.get("code") == "TRANSPORT_ERROR")
+        if transient and code != 127 and time.monotonic() < deadline:
+            time.sleep(1.0)  # daemon restarting: try again until the timeout
+            continue
+        if transient and code != 127 and last_pending is not None:
+            _emit(last_pending)
+            return 0
+        _emit(
+            {
+                "status": "ERROR",
+                "lane": args.lane,
+                "error": error
+                or {"code": "CLI_FAILED", "message": (err or "nyx-board failed without output").strip()[-500:]},
+            }
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every test suite, one after another, with real exit codes and nothing hidden.
 #
-#   tests/run_all.sh            all of them (about three minutes)
+#   tests/run_all.sh            all of them (about four minutes)
 #
 # Everything runs against temporary boards, vaults and config folders. The live
 # nyxus-board, ~/Projects and ~/.claude are never written to.
@@ -14,6 +14,8 @@ run() {
     printf '\n━━ %s\n' "$1"; shift
     if "$@"; then printf '━━ ok\n'; else printf '━━ FAILED (exit %s)\n' "$?"; fail=1; fi
 }
+run "bundled nyx-board engine (engine/tests)" env PYTHONPATH=engine/src python3 -m unittest discover -s engine/tests
+run "60-second drop-in install (install.sh, nyx-hub-init)" python3 tests/test_dropin_install.py
 run "agent jail (real bwrap)"            python3 tests/test_agent_jail.py
 run "cockpit, alerts, watchdog, usage"   python3 tests/test_cockpit_v2.py
 run "layout, network, budgets, phone, tmux" python3 tests/test_desk_v2.py

@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""nyx-hub-init: put a git repo on your local Nyxus Control Board in one command.
+
+    cd /path/to/your/repo && nyx-hub-init
+    nyx-hub-init --repo /path/to/repo --project my-app
+    nyx-hub-init --dry-run            show what it would do; change nothing
+
+It does three things:
+
+  1. registers the repo as a project on the local `nyx-board` control plane
+     (`nyx-board project add`), with the starter path locks (secrets/**,
+     security/**, infra/**, protected/**, .env and key files, plus anything
+     in ~/.config/nyxus-board/locked-paths.list). Running it again is safe:
+     a repo that is already registered is reported, not registered twice;
+  2. prints the write-gate hook block for your agent program and the MCP
+     server entry, for you to paste. It never edits ~/.claude or any other
+     settings file itself;
+  3. prints the three commands to start: the Cockpit, Pocket, and the boot
+     brief.
+
+The engine's git hooks (they refuse direct commits on the ship branch, so
+work flows through tickets) are not installed unless you pass --git-hooks.
+
+Python 3 standard library only. No sudo, no network.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(os.path.realpath(__file__)).parent.parent
+HARNESS_CHOICES = ("claude-code", "antigravity", "codex", "gemini", "grok", "all")
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+class InitError(Exception):
+    pass
+
+
+# ── locating the tools ───────────────────────────────────────────────────
+def _tool(env_var: str, bundled: Path, name: str) -> str | None:
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        return override
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return str(bundled)
+    return shutil.which(name)
+
+
+def board_cli() -> str:
+    cli = _tool("NYX_HUB_BOARD_CLI", ROOT / "engine" / "bin" / "nyx-board", "nyx-board")
+    if not cli:
+        raise InitError("nyx-board was not found. Run ./install.sh from the Nyxus Control Hub checkout first.")
+    return cli
+
+
+def mcp_server() -> str:
+    return _tool("NYX_HUB_BOARD_MCP", ROOT / "engine" / "bin" / "nyx-board-mcp", "nyx-board-mcp") or "nyx-board-mcp"
+
+
+def command_word(name: str, target: Path) -> str:
+    """The short command name if PATH finds this very install, else the full (quoted) path."""
+    found = shutil.which(name)
+    if found and os.path.realpath(found) == os.path.realpath(target):
+        return name
+    return shlex.quote(str(target))
+
+
+# ── git ──────────────────────────────────────────────────────────────────
+def _git(repo: Path, *args: str) -> str | None:
+    if not shutil.which("git"):
+        raise InitError("git was not found on PATH.")
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip()
+
+
+def resolve_repo(path: str) -> tuple[Path, bool]:
+    """(project folder, is_git). A linked worktree resolves to its main checkout."""
+    folder = Path(path).expanduser().resolve()
+    if not folder.is_dir():
+        raise InitError(f"{folder} is not a folder.")
+    top = _git(folder, "rev-parse", "--show-toplevel")
+    if top is None:
+        return folder, False
+    top_path = Path(top).resolve()
+    common = _git(top_path, "rev-parse", "--git-common-dir")
+    if common:
+        common_path = Path(common)
+        if not common_path.is_absolute():
+            common_path = (top_path / common_path).resolve()
+        if common_path.name == ".git":
+            return common_path.parent, True
+    return top_path, True
+
+
+def slugify(name: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-_")[:64] or "project"
+
+
+# ── the board ────────────────────────────────────────────────────────────
+def board(cli: str, *args: str, autostart: bool = True) -> tuple[int, object, str]:
+    cmd = [cli, "--json", *([] if autostart else ["--no-autostart"]), *args]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    try:
+        data: object = json.loads(proc.stdout) if proc.stdout.strip() else None
+    except ValueError:
+        data = proc.stdout
+    return proc.returncode, data, proc.stderr.strip()
+
+
+def board_error(data: object, stderr: str) -> str:
+    if isinstance(data, dict) and isinstance(data.get("error"), dict):
+        return str(data["error"].get("message") or data["error"])
+    return stderr or str(data)
+
+
+def find_registration(projects: list[dict], repo: Path, slug: str) -> tuple[dict | None, dict | None]:
+    """(project already bound to this repo, project already using this slug)."""
+    by_repo = next((p for p in projects if Path(str(p.get("repo_path", ""))).resolve() == repo), None)
+    by_slug = next((p for p in projects if p.get("id") == slug), None)
+    return by_repo, by_slug
+
+
+# ── output ───────────────────────────────────────────────────────────────
+def gate_snippets(cli: str, harness: str) -> list[dict]:
+    rc, data, err = board(cli, "gate", "hooks", "--harness", harness, autostart=False)
+    if rc != 0:
+        raise InitError(f"nyx-board gate hooks failed: {board_error(data, err)}")
+    return data if isinstance(data, list) else [data]
+
+
+def mcp_snippet(server: str) -> dict:
+    return {"mcpServers": {"nyxus-board": {"command": server, "args": []}}}
+
+
+def launch_commands(slug: str, cli: str) -> list[tuple[str, str]]:
+    cockpit = command_word("nyxus-board-32", ROOT / "bin" / "nyxus-board-32")
+    # nyxus-pocket is the installer's wrapper for `nyxus-board-32 --pocket`.
+    pocket = "nyxus-pocket" if shutil.which("nyxus-pocket") else f"{cockpit} --pocket"
+    nb = command_word("nyx-board", Path(cli))
+    return [
+        ("Cockpit: the 32-inch board in this terminal (Q quits)", f"{cockpit} --here --project {slug}"),
+        ("Pocket: the phone companion on 127.0.0.1 (set a PIN once: nyxus-board-32 --pocket-setup)",
+         f"{pocket} --project {slug}"),
+        ("Boot brief: what every agent session starts from", f"{nb} boot --project {slug}"),
+    ]
+
+
+def print_report(result: dict) -> None:
+    proj = result["project"]
+    w = print
+    w("")
+    status = {"registered": "registered", "already-registered": "already registered", "would-register": "would be registered (dry run)"}[result["status"]]
+    w(f"Project {proj['id']} {status}")
+    w(f"  repo     {proj['repo_path']}")
+    w(f"  tier     {proj.get('tier') or result['tier']}")
+    if result.get("target_machine"):
+        w(f"  machine  {result['target_machine']}")
+    locks = result.get("starter_locks") or []
+    if locks:
+        w(f"  locks    {len(locks)} starter path locks: " + ", ".join(lk["pattern"] for lk in locks[:6])
+          + (" ..." if len(locks) > 6 else ""))
+    elif result["status"] == "registered":
+        w("  locks    none (--no-default-locks)")
+    hooks = result.get("git_hooks")
+    if hooks == "skipped":
+        w("  git      hooks not installed. To enforce tickets at commit time later:")
+        w(f"           {result['commands']['install_hooks']}")
+    elif hooks:
+        w("  git      board hooks installed (pre-commit, post-merge); earlier hooks were archived, not deleted")
+
+    w("")
+    w("1. Write gate: paste this block into your agent program's settings (the board never edits them for you).")
+    for snip in result["gate_hooks"]:
+        w(f"   {snip.get('harness')}: {snip.get('file')} ({snip.get('merge')}; fails {snip.get('fails')})")
+        w(_indent(json.dumps(snip.get("config"), indent=2), 5))
+    w("   Turn it on per project once you are ready: nyx-board gate mode " + proj["id"] + " observe   (then enforce)")
+    w("")
+    w("2. MCP server (Claude Code, Antigravity, Codex, any MCP client):")
+    w(_indent(json.dumps(result["mcp"], indent=2), 5))
+    w(f"   Claude Code shortcut: claude mcp add nyxus-board -- {shlex.quote(result['mcp']['mcpServers']['nyxus-board']['command'])}")
+    w("")
+    w("3. Start:")
+    for label, cmd in result["launch"]:
+        w(f"   {cmd}")
+        w(f"       {label}")
+    w("")
+
+
+def _indent(text: str, n: int) -> str:
+    pad = " " * n
+    return "\n".join(pad + line for line in text.splitlines())
+
+
+# ── main ─────────────────────────────────────────────────────────────────
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="nyx-hub-init",
+        description="Register a git repo on your local Nyxus Control Board and print the hook, MCP and launch "
+                    "snippets. Safe to run again.",
+        epilog="Board data: ~/.nyxus/control (NYX_BOARD_HOME overrides; NYXUS_BOARD_HOME is accepted too). "
+               "Starter locks: `nyx-board locks defaults`.",
+    )
+    ap.add_argument("--repo", default=".", help="the repo to register (default: the current folder)")
+    ap.add_argument("--project", help="project id (default: the repo folder name as a slug)")
+    ap.add_argument("--name", help="display name (default: the repo folder name)")
+    ap.add_argument("--tier", choices=("governed", "light", "free"), default="governed",
+                    help="write-gate tier (default governed; free also works for a plain folder)")
+    ap.add_argument("--harness", choices=HARNESS_CHOICES, default="claude-code",
+                    help="agent program to print the write-gate block for (default claude-code)")
+    ap.add_argument("--git-hooks", action="store_true",
+                    help="also install the board's git hooks (they refuse direct commits on the ship branch)")
+    ap.add_argument("--no-default-locks", action="store_true", help="register without the starter path locks")
+    ap.add_argument("--dry-run", action="store_true", help="show what would happen; register nothing")
+    ap.add_argument("--json", action="store_true", help="print one JSON object instead of the text report")
+    return ap
+
+
+def run(args: argparse.Namespace) -> dict:
+    cli = board_cli()
+    repo, is_git = resolve_repo(args.repo)
+    if not is_git and args.tier != "free":
+        raise InitError(f"{repo} is not inside a git repo. Run nyx-hub-init in a git repo, or pass --tier free.")
+    slug = (args.project or slugify(repo.name)).strip().lower()
+    if not _SLUG_RE.fullmatch(slug):
+        raise InitError(f"invalid project id {slug!r}: use lowercase letters, digits, '-' or '_' (max 64).")
+
+    add_cmd = [cli, "--json", "project", "add", str(repo), "--id", slug, "--tier", args.tier]
+    if args.name:
+        add_cmd += ["--name", args.name]
+    if not args.git_hooks:
+        add_cmd.append("--no-hooks")
+    if args.no_default_locks:
+        add_cmd.append("--no-default-locks")
+
+    rc, projects, err = board(cli, "project", "list", autostart=not args.dry_run)
+    board_up = rc == 0
+    if not board_up and not args.dry_run:
+        raise InitError(f"cannot reach the board: {board_error(projects, err)}")
+    projects = projects if (board_up and isinstance(projects, list)) else []
+    by_repo, by_slug = find_registration(projects, repo, slug)
+
+    result: dict = {"tier": args.tier, "dry_run": bool(args.dry_run), "board_running": board_up}
+    if by_repo is not None:
+        if args.project and by_repo.get("id") != slug:
+            raise InitError(f"{repo} is already registered as project {by_repo['id']!r}; "
+                            f"use --project {by_repo['id']} (or leave --project out).")
+        proj = by_repo
+        result["status"] = "already-registered"
+        rc, locks, _ = board(cli, "locks", "list", "--project", proj["id"])
+        result["starter_locks"] = [{"zone": lk["zone"], "pattern": lk["pattern"]} for lk in locks] if rc == 0 and isinstance(locks, list) else []
+        result["git_hooks"] = None
+    elif by_slug is not None:
+        raise InitError(f"project id {slug!r} is already used by {by_slug.get('repo_path')}; pick another with --project.")
+    elif args.dry_run:
+        proj = {"id": slug, "repo_path": str(repo), "tier": args.tier}
+        result["status"] = "would-register"
+        result["would_run"] = shlex.join(add_cmd)
+        rc, defaults, _ = board(cli, "locks", "defaults", autostart=False)
+        result["starter_locks"] = [] if args.no_default_locks else (
+            [{"zone": lk["zone"], "pattern": lk["pattern"]} for lk in defaults["locks"]] if rc == 0 and isinstance(defaults, dict) else [])
+        result["git_hooks"] = "would-install" if args.git_hooks else "skipped"
+    else:
+        proc = subprocess.run(add_cmd, capture_output=True, text=True, timeout=120)
+        try:
+            created = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        except ValueError:
+            created = {}
+        if proc.returncode != 0:
+            raise InitError(f"nyx-board project add failed: {board_error(created, proc.stderr.strip())}")
+        proj = created
+        result["status"] = "registered"
+        result["starter_locks"] = created.get("starter_locks") or []
+        result["git_hooks"] = "installed" if created.get("hooks") else "skipped"
+    result["target_machine"] = proj.get("target_machine")
+    result["project"] = {k: proj.get(k) for k in ("id", "name", "repo_path", "tier", "target_machine", "state_dir")}
+    result["commands"] = {
+        "install_hooks": f"nyx-board install-hooks {shlex.quote(str(repo))} --project {proj['id']}",
+        "boot": f"nyx-board boot --project {proj['id']}",
+    }
+    result["gate_hooks"] = gate_snippets(cli, args.harness)
+    result["mcp"] = mcp_snippet(mcp_server())
+    result["launch"] = launch_commands(proj["id"], cli)
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = run(args)
+    except InitError as exc:
+        print(f"nyx-hub-init: {exc}", file=sys.stderr)
+        return 1
+    except subprocess.TimeoutExpired as exc:
+        print(f"nyx-hub-init: timed out running {exc.cmd[0]}", file=sys.stderr)
+        return 1
+    if args.json:
+        out = dict(result)
+        out["launch"] = [{"what": label, "command": cmd} for label, cmd in result["launch"]]
+        print(json.dumps(out, indent=2))
+    else:
+        if result.get("would_run"):
+            print("Dry run: nothing was registered. It would run:")
+            print("  " + result["would_run"])
+        print_report(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Zero-install launcher for nyx-board MCP stdio server."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = str(ROOT / "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+from nyxus_board.mcp_server import main
+
+raise SystemExit(main())

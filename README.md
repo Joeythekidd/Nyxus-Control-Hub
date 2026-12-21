@@ -1,4 +1,90 @@
-# nyxus-board-32
+# Nyxus Control Hub
+
+A local control plane for AI coding agents, and the 32-inch Cockpit to run it
+from. Agents work in scoped tickets, an independent verifier checks every
+build, and nothing lands without the Head's review. Locked paths stay
+locked, and no agent can quietly use `sudo`. One SQLite board, a UNIX-socket daemon, a
+CLI and an MCP server, so Claude Code, Antigravity, Codex, Gemini, Grok or a
+local model all follow the same rules. Python 3 standard library only.
+
+## 60-Second Quick Start
+
+```bash
+git clone https://github.com/Joeythekidd/Nyxus-Control-Hub
+cd Nyxus-Control-Hub
+./install.sh
+cd /path/to/your/repo && nyx-hub-init
+nyxus-board-32 --here
+```
+
+- **`./install.sh`** copies the hub to `~/.local/share/nyxus-control-hub` and
+  links its commands into `~/.local/bin`: `nyx-board` (control plane CLI and
+  daemon), `nyx-board-mcp` (MCP server), `nyx-board-wait` (lane waiter),
+  `nyxus-board-32` (the Cockpit), `nyxus-pocket` (phone companion) and
+  `nyx-hub-init`. No sudo, no network, Linux or macOS, Python 3.11+.
+  `--prefix DIR`, `--link` (developer mode), `--dry-run`, `--check` and
+  `--uninstall` (removes only what it created; your board data in
+  `~/.nyxus` stays). It never overwrites a command it did not install.
+- **`nyx-hub-init`** registers the repo on your local board with generic
+  starter locks (`secrets/**`, `security/**`, `infra/**`, `protected/**`,
+  `.env` and key files, plus your own `~/.config/nyxus-board/locked-paths.list`),
+  then prints the write-gate hook block for your agent program, the MCP
+  server entry, and the exact commands to start. It edits no settings file
+  for you. `--dry-run` registers nothing, and running it twice is safe.
+- **`nyxus-board-32 --here`** opens the Cockpit in your terminal (`Q` quits);
+  `nyx-hub-init` prints the line with `--project <your-repo>` filled in.
+- Then wire your agents: `nyx-board gate hooks --harness claude-code` (or
+  `antigravity`, `codex`, `gemini`, `grok`, `all`) and
+  `claude mcp add nyxus-board -- "$(command -v nyx-board-mcp)"`. Every
+  session starts from `nyx-board boot --project <slug>`.
+
+## How work gets verified: the 3-party commit pipeline
+
+```
+ Head (signed-in lease)             Builder                      Verifier                Head
+ ──────────────────────    ─────────────────────────    ────────────────────    ─────────────────────
+ task + scoped ticket  ──▶  own git worktree, only   ──▶  Stage 1: independent ──▶  Stage 2: re-checks the
+ (model tier, write         the ticket's write globs      read-only check with      diff and live impact,
+  globs, branch)            → commit → submit-build       real commands, PASS/FAIL  then lands it
+```
+
+1. **Scoped worktree tickets.** The Head (one signed-in lease per project,
+   20 minutes, renewed by heartbeat) files each task with a model tier and
+   issues a ticket: one git worktree, one branch, an allow-list of paths
+   it may write. A builder can only take a ticket meant for its tier.
+2. **Hard path locks and the write gate.** Locked zones such as `SECRETS`,
+   `SYSTEM` and `PERSONAL` cannot be edited without an Owner unlock token.
+   `SYSTEM` paths also need a flagship model. Deleting files or branches needs
+   the Owner's per-item OK. The write gate (`nyx-board-gate`, a pre-tool hook)
+   checks every edit an agent attempts, once you switch a project from `off`
+   to `observe` and then `enforce`. The board's git hooks (`nyx-hub-init
+   --git-hooks`) check every commit the same way.
+3. **Stage 1: an independent, read-only verifier.** A different agent (not
+   the builder, not the Head) re-runs real checks against the submitted
+   commit. A PASS whose evidence hides stderr (`2>/dev/null`) is refused.
+4. **Stage 2: Head review and land.** The Head re-verifies the diff and the
+   live impact and checks ancestry (`git merge-base --is-ancestor`), so a
+   stale branch can never revert newer work. Then it lands the work in one of
+   two ways. `nyx-board merge-guard` re-runs the project's gates and
+   fast-forwards the ship branch. Or the Head records a `--no-ff` "Land T-…"
+   merge commit, as this repo's own history does, and runs `nyx-board land`.
+   Either way the task is marked `LANDED` and the read-only snapshots are
+   refreshed in the same step.
+5. **2-strike escalation, and no silent `sudo`.** A first FAIL sends the task
+   back through the whole chain. A second locks out that builder and its tier
+   and moves the task up the ladder (`fast < mid < flagship`). Agents never
+   run `sudo`, `pkexec` or `systemctl`. Root changes are staged as
+   SHA-256-pinned scripts with `--dry-run`, `--apply` and `--undo` for the
+   Owner to read and run.
+
+Owner-only actions are confirmed with a one-time code typed on a real
+terminal; on Linux the daemon checks this through `SO_PEERCRED` and `/proc`
+(macOS runs everything else today). The engine, its 12 house rules, MCP tools
+and Queue Deck are documented in **[engine/README.md](engine/README.md)**. The
+Cockpit, Pocket and the install details are in
+**[docs/COCKPIT-V2.md](docs/COCKPIT-V2.md)**.
+
+## The 32-inch Cockpit
 
 The Nyxus Control Board for a 32-inch 1080p monitor: obsidian black, dark-plum
 glass, white where it matters. One screen shows who holds the Head lease and
@@ -21,6 +107,8 @@ around a live ASCII-art hero panel.
 
 It is **standalone**. It reads the board by running `nyx-board --json`
 queries and never opens `board.db`, and it does not touch any Nyxus repo.
+The board engine it talks to ships in this repository under
+[`engine/`](engine/README.md); `./install.sh` puts both on your `PATH`.
 The ambient view is read-only. In the cockpit, anything that changes the
 board runs the real `nyx-board owner ...` command and you type the board's
 one-time code yourself. Unlock-token strings are discarded as soon as they
@@ -222,6 +310,9 @@ changes the hotkey (`off` disables it).
 ## Layout of the code
 
 ```
+install.sh                  the drop-in installer (no sudo, no network)
+bin/nyx-hub-init            register a repo on the board, print hook / MCP / launch snippets
+engine/                     the nyx-board control plane: CLI, daemon, MCP server, hooks, tests
 bin/nyxus-board-32          launcher shim (~/.local/bin/nyxus-board-32 links here)
 nyxus_board32/
   launcher.py               --here / pin / --desk / --show / --stop / --status / --scene / --watch / --autostart / --library
@@ -242,6 +333,11 @@ Python 3 standard library only. Optional: `nvidia-smi` (GPU vitals), `cava`
 (audio spectrum), `hyprctl` + `ghostty` (pinning).
 
 ## Test
+
+```
+tests/run_all.sh                       every suite, the engine and the installer included
+pytest engine/tests tests              the same suites through pytest
+```
 
 ```
 tests/run_pty.py --resize

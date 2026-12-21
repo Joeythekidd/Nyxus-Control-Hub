@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Hyprland special-workspace toggle launcher for Nyxus Control Board TUI (Super+Shift+B).
+
+- If a `nyxus-board-tui` window already exists, toggles `special:nyx-board` instantly (0 ms reveal/hide).
+- If not running yet, spawns the Textual TUI in a dedicated terminal window inside `special:nyx-board`
+  and reveals the special workspace.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+WINDOW_CLASS = "dev.nyxus.board"
+SPECIAL_WORKSPACE = "nyx-board"
+
+
+def _find_hyprctl() -> str:
+    found = shutil.which("hyprctl")
+    if found:
+        return found
+    local_bin = Path.home() / ".local" / "bin" / "hyprctl"
+    if local_bin.is_file():
+        return str(local_bin)
+    raise RuntimeError("hyprctl not found on PATH or ~/.local/bin/hyprctl.")
+
+
+def _select_font_size_for_monitors(monitors: list[dict[str, object]]) -> str:
+    """Pick Ghostty font size scaled to active monitor logical width (<=1440: 10, 1441-2200: 11, >2200: 12)."""
+    if not monitors:
+        return "11"
+    chosen = next((m for m in monitors if m.get("focused")), monitors[0])
+    try:
+        raw_w = float(chosen.get("width", 0) or 0)
+        raw_h = float(chosen.get("height", 0) or 0)
+        scale = float(chosen.get("scale", 1.0) or 1.0)
+        transform = int(chosen.get("transform", 0) or 0)
+    except (TypeError, ValueError):
+        return "11"
+    if raw_w <= 0:
+        return "11"
+    # Vertical rotation swaps width & height
+    eff_w = raw_h if (transform % 2 == 1 and raw_h > 0) else raw_w
+    logical_w = int(round(eff_w / scale)) if scale > 0 else int(round(eff_w))
+    if logical_w <= 1440:
+        return "10"
+    if logical_w <= 2200:
+        return "11"
+    return "12"
+
+
+def _resolve_font_size() -> str:
+    env_val = os.environ.get("NYX_BOARD_FONT_SIZE", "").strip()
+    if env_val:
+        return env_val
+    try:
+        hyprctl = _find_hyprctl()
+        proc = subprocess.run(
+            [hyprctl, "monitors", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            monitors = json.loads(proc.stdout)
+            if isinstance(monitors, list):
+                return _select_font_size_for_monitors(monitors)
+    except Exception:
+        pass
+    return "11"
+
+
+def _build_terminal_command(ui_bin: Path, extra_args: list[str]) -> str:
+    term_pref = os.environ.get("NYX_BOARD_TERM", "").strip()
+    font_size = _resolve_font_size()
+    candidates = [term_pref] if term_pref else ["ghostty", "kitty", "foot", "alacritty", "wezterm"]
+    ui_cmd = [str(ui_bin), *extra_args]
+    q_ui = " ".join(shlex.quote(part) for part in ui_cmd)
+
+    for cand in candidates:
+        exe = shutil.which(cand)
+        if not exe:
+            continue
+        name = Path(exe).name
+        if name == "ghostty":
+            return (
+                f"{shlex.quote(exe)} --class={WINDOW_CLASS} "
+                f"--title='Nyxus Control Board' --font-size={shlex.quote(font_size)} -e {q_ui}"
+            )
+        if name == "kitty":
+            return f"{shlex.quote(exe)} --class {WINDOW_CLASS} --title 'Nyxus Control Board' {q_ui}"
+        if name == "foot":
+            return f"{shlex.quote(exe)} --app-id {WINDOW_CLASS} --title 'Nyxus Control Board' {q_ui}"
+        if name == "alacritty":
+            return f"{shlex.quote(exe)} --class {WINDOW_CLASS} --title 'Nyxus Control Board' -e {q_ui}"
+        if name == "wezterm":
+            return f"{shlex.quote(exe)} start --class {WINDOW_CLASS} -- {q_ui}"
+        return f"{shlex.quote(exe)} -e {q_ui}"
+
+    raise RuntimeError(
+        "No supported terminal emulator found (checked NYX_BOARD_TERM, ghostty, kitty, foot, alacritty, wezterm)."
+    )
+
+
+def _is_tui_window_running(hyprctl: str) -> bool:
+    proc = subprocess.run([hyprctl, "-j", "clients"], capture_output=True, text=True, timeout=5)
+    if proc.returncode != 0:
+        raise RuntimeError(f"hyprctl -j clients failed (exit={proc.returncode}): {proc.stderr.strip()}")
+    clients = json.loads(proc.stdout or "[]")
+    return any(
+        c.get("class") == WINDOW_CLASS or c.get("initialClass") == WINDOW_CLASS
+        for c in clients
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    extra_args = list(sys.argv[1:] if argv is None else argv)
+    repo_root = Path(__file__).resolve().parent.parent
+    ui_bin = repo_root / "bin" / "nyx-board-ui"
+
+    if "--print-cmd" in extra_args:
+        filtered = [a for a in extra_args if a != "--print-cmd"]
+        print(_build_terminal_command(ui_bin, filtered))
+        return 0
+
+    try:
+        hyprctl = _find_hyprctl()
+        if _is_tui_window_running(hyprctl):
+            proc = subprocess.run(
+                [hyprctl, "dispatch", "togglespecialworkspace", SPECIAL_WORKSPACE],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode != 0:
+                sys.stderr.write(f"hyprctl toggle failed: {proc.stderr}\n")
+                return proc.returncode
+            return 0
+
+        term_cmd = _build_terminal_command(ui_bin, extra_args)
+        launch_spec = f"[workspace special:{SPECIAL_WORKSPACE}] {term_cmd}"
+        proc = subprocess.run(
+            [hyprctl, "dispatch", "exec", launch_spec],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode != 0:
+            sys.stderr.write(f"hyprctl exec failed: {proc.stderr}\n")
+            return proc.returncode
+        return 0
+    except Exception as exc:
+        sys.stderr.write(f"nyx-board-ui-toggle error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

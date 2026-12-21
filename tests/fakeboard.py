@@ -23,7 +23,12 @@ import subprocess
 import tempfile
 import time
 
-CLI = os.environ.get("NYXUS_TEST_BOARD_CLI") or shutil.which("nyx-board") or ""
+_BUNDLED_CLI = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine", "bin", "nyx-board")
+# The engine bundled under engine/ first, so the suites test exactly what ships;
+# NYXUS_TEST_BOARD_CLI picks another one, and PATH is the last resort.
+CLI = (os.environ.get("NYXUS_TEST_BOARD_CLI")
+       or (_BUNDLED_CLI if os.access(_BUNDLED_CLI, os.X_OK) else None)
+       or shutil.which("nyx-board") or "")
 LIVE_HOME = os.path.realpath(os.path.expanduser("~/.nyxus/control"))
 
 

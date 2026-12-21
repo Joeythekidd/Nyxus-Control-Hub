@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+# Zero-install launcher for the Textual TUI (`nyx-board ui`).
+#
+# Uses the first Python that has Textual available, in this order:
+#   1. $NYX_BOARD_UI_PYTHON (explicit override)
+#   2. a .venv beside bin/ (a developer checkout of the engine)
+#   3. the Control Hub installer's venv (./install.sh --with-tui puts it
+#      next to the engine: <prefix>/share/nyxus-control-hub/venv)
+#   4. python3 on PATH
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)"
+REPO_ROOT="$(dirname -- "$SCRIPT_DIR")"
+
+for candidate in "${NYX_BOARD_UI_PYTHON:-}" "$REPO_ROOT/.venv/bin/python" "$REPO_ROOT/../venv/bin/python"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+        PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$candidate" -m nyxus_board.tui "$@"
+    fi
+done
+
+PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m nyxus_board.tui "$@"

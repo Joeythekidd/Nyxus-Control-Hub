@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Isolated interactive demo launcher for `nyx-board ui` (uses .nyxus-dev/demo, never touches ~/.nyxus)."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = str(ROOT / "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+from nyxus_board.client import ControlPlaneClient
+from nyxus_board.config import resolve_config
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True)
+    return proc.stdout.strip()
+
+
+def seed_demo(demo_dir: Path) -> Path:
+    """Create a fresh isolated demo git repo + SQLite board populated across all 6 pipeline columns."""
+    ctrl_home = demo_dir / "ctrl"
+    repo_dir = demo_dir / "demo-repo"
+    bare_dir = demo_dir / "origin.git"
+    state_dir = demo_dir / "state"
+
+    # Stop any prior demo daemon cleanly before resetting demo_dir
+    if ctrl_home.exists():
+        old_cfg = resolve_config(home_dir=ctrl_home, auto_start_daemon=False)
+        ControlPlaneClient(old_cfg, client_kind="cli").stop_daemon()
+        shutil.rmtree(demo_dir)
+
+    bare_dir.mkdir(parents=True)
+    _git(bare_dir, "init", "--bare", "-b", "main")
+    repo_dir.mkdir(parents=True)
+    _git(repo_dir, "init", "-b", "main")
+    _git(repo_dir, "config", "user.name", "Demo User")
+    _git(repo_dir, "config", "user.email", "demo@local.nyxus")
+    (repo_dir / "src").mkdir()
+    (repo_dir / "src" / "app.py").write_text("print('nyxus demo')\n", encoding="utf-8")
+    _git(repo_dir, "add", "-A")
+    _git(repo_dir, "commit", "-m", "Initial demo repo")
+    _git(repo_dir, "remote", "add", "origin", str(bare_dir))
+    _git(repo_dir, "push", "-u", "origin", "main")
+    init_sha = _git(repo_dir, "rev-parse", "HEAD")
+
+    # Add an unmerged sample branch so the reconciler displays a live alert card
+    _git(repo_dir, "checkout", "-b", "wip/sample-unmerged")
+    (repo_dir / "src" / "wip.py").write_text("WIP = True\n", encoding="utf-8")
+    _git(repo_dir, "add", "src/wip.py")
+    _git(repo_dir, "commit", "-m", "Sample unmerged feature")
+    _git(repo_dir, "checkout", "main")
+
+    cfg = resolve_config(home_dir=ctrl_home, auto_start_daemon=True)
+    client = ControlPlaneClient(cfg, client_kind="cli")
+    client.start_daemon()
+
+    client.call(
+        "create_project",
+        {
+            "project_id": "demo-board",
+            "name": "Nyxus Demo Workspace",
+            "repo_path": str(repo_dir),
+            "target_machine": os.environ.get("NYXUS_MACHINE") or socket.gethostname() or "demo-host",
+            "live_restart_cmd": "systemctl --user restart demo-app",
+            "gate_commands": ["make test", "gitleaks detect --no-git"],
+            "state_dir": str(state_dir),
+        },
+    )
+    client.call(
+        "claim_head",
+        {
+            "project_id": "demo-board",
+            "agent_id": "head-neon-demo",
+            "model": "gemini-4-neon",
+            "ttl_seconds": 7200,  # 120m demo lease so coordinator stays green during preview
+        },
+    )
+    client.call(
+        "add_lock",
+        {
+            "project_id": "demo-board",
+            "zone": "FABLE",
+            "pattern": "theme/**",
+            "specialist_tag": "fable",
+            "description": "Fable theme & visual layout lock",
+            "agent_id": "head-neon-demo",
+        },
+    )
+    client.call(
+        "add_lock",
+        {
+            "project_id": "demo-board",
+            "zone": "SYSTEM",
+            "pattern": "boot/**",
+            "requires_flagship": True,
+            "description": "Boot/kernel/LUKS flagship-only lock",
+            "agent_id": "head-neon-demo",
+        },
+    )
+
+    # 1. QUEUED task
+    client.call(
+        "create_task",
+        {
+            "project_id": "demo-board",
+            "title": "Add socket protocol metrics endpoint",
+            "description": "Expose per-method RPC counts in daemon ping.",
+            "reality_evidence": "Checked daemon.py ping response; metrics fields absent.",
+            "required_tier": "fast",
+            "priority": 3,
+            "agent_id": "head-neon-demo",
+        },
+    )
+
+    # 2. BUILDING task
+    t_build = client.call(
+        "create_task",
+        {
+            "project_id": "demo-board",
+            "title": "Refactor lock glob cache",
+            "description": "Cache normalized repo prefixes in locks.py.",
+            "reality_evidence": "Profiled locks.py glob_match across 500 paths.",
+            "required_tier": "mid",
+            "priority": 2,
+            "agent_id": "head-neon-demo",
+        },
+    )
+    client.call(
+        "issue_ticket",
+        {
+            "task_id": t_build["id"],
+            "role": "builder",
+            "worktree_path": str(demo_dir / "wt-build"),
+            "head_agent_id": "head-neon-demo",
+            "allowed_write_globs": ["src/**"],
+            "assigned_agent_id": "builder-sonnet-4",
+            "assigned_model": "claude-3-7-sonnet",
+        },
+    )
+
+    # 3. STAGE_1_VERIFY task
+    t_s1 = client.call(
+        "create_task",
+        {
+            "project_id": "demo-board",
+            "title": "Harden pre-receive ref deletion checks",
+            "description": "Verify branch:<name> Rule 5 approval tokens on bare remote pushes.",
+            "reality_evidence": "Checked hooks.py pre-receive delete path.",
+            "required_tier": "mid",
+            "priority": 1,
+            "agent_id": "head-neon-demo",
+        },
+    )
+    tk_s1 = client.call(
+        "issue_ticket",
+        {
+            "task_id": t_s1["id"],
+            "role": "builder",
+            "worktree_path": str(demo_dir / "wt-s1"),
+            "head_agent_id": "head-neon-demo",
+            "allowed_write_globs": ["src/**"],
+            "assigned_agent_id": "builder-codex-1",
+            "assigned_model": "codex-1",
+        },
+    )
+    client.call(
+        "submit_build",
+        {
+            "ticket_id": tk_s1["id"],
+            "agent_id": "builder-codex-1",
+            "commit_sha": "abc123456789",
+            "touched_paths": ["src/hooks.py"],
+            "diff_summary": "Added branch:<name> check in pre-receive",
+        },
+    )
+
+    # 4. STAGE_2_HEAD task
+    t_s2 = client.call(
+        "create_task",
+        {
+            "project_id": "demo-board",
+            "title": "Audit boot initcpio hook ordering",
+            "description": "Flagship review of boot hook sequence.",
+            "reality_evidence": "Inspected boot/hooks.conf.",
+            "required_tier": "flagship",
+            "priority": 1,
+            "agent_id": "head-neon-demo",
+        },
+    )
+    tk_s2 = client.call(
+        "issue_ticket",
+        {
+            "task_id": t_s2["id"],
+            "role": "builder",
+            "worktree_path": str(demo_dir / "wt-s2"),
+            "head_agent_id": "head-neon-demo",
+            "allowed_write_globs": ["src/**"],
+            "assigned_agent_id": "builder-opus-1",
+            "assigned_model": "claude-opus-4-6",
+        },
+    )
+    client.call(
+        "submit_build",
+        {
+            "ticket_id": tk_s2["id"],
+            "agent_id": "builder-opus-1",
+            "commit_sha": "def987654321",
+            "touched_paths": ["src/boot_audit.py"],
+            "diff_summary": "Verified boot hook order",
+        },
+    )
+    client.call(
+        "issue_ticket",
+        {
+            "task_id": t_s2["id"],
+            "role": "verifier",
+            "worktree_path": str(demo_dir / "wt-s2"),
+            "head_agent_id": "head-neon-demo",
+            "assigned_agent_id": "verifier-grok-3",
+            "assigned_model": "grok-3",
+        },
+    )
+    client.call(
+        "submit_verdict",
+        {
+            "task_id": t_s2["id"],
+            "stage": 1,
+            "agent_id": "verifier-grok-3",
+            "model": "grok-3",
+            "verdict": "PASS",
+            "diff_commit_sha": "def987654321",
+            "summary": "Independent Stage 1 diff & tests passed cleanly.",
+            "checks": [{"command": "python3 -m unittest", "exit_code": 0, "output": "Ran 32 tests OK"}],
+        },
+    )
+
+    # 5. LANDED (DONE) task
+    t_done = client.call(
+        "create_task",
+        {
+            "project_id": "demo-board",
+            "title": "Ship read-only MASTER-TODO & SESSION-BRIEF renderer",
+            "description": "Atomic 0444 snapshot generation from board.db.",
+            "reality_evidence": "Verified snapshots.py did not exist prior to Phase 2a.",
+            "required_tier": "mid",
+            "agent_id": "head-neon-demo",
+        },
+    )
+    tk_done = client.call(
+        "issue_ticket",
+        {
+            "task_id": t_done["id"],
+            "role": "builder",
+            "worktree_path": str(demo_dir / "wt-done"),
+            "head_agent_id": "head-neon-demo",
+            "allowed_write_globs": ["src/**"],
+            "assigned_agent_id": "builder-sonnet-done",
+            "assigned_model": "claude-3-7-sonnet",
+        },
+    )
+    client.call(
+        "submit_build",
+        {
+            "ticket_id": tk_done["id"],
+            "agent_id": "builder-sonnet-done",
+            "commit_sha": init_sha,
+            "touched_paths": ["src/snapshots.py"],
+            "diff_summary": "Implemented atomic 0444 snapshot renderer",
+        },
+    )
+    client.call(
+        "issue_ticket",
+        {
+            "task_id": t_done["id"],
+            "role": "verifier",
+            "worktree_path": str(demo_dir / "wt-done"),
+            "head_agent_id": "head-neon-demo",
+            "assigned_agent_id": "verifier-grok-done",
+            "assigned_model": "grok-3",
+        },
+    )
+    client.call(
+        "submit_verdict",
+        {
+            "task_id": t_done["id"],
+            "stage": 1,
+            "agent_id": "verifier-grok-done",
+            "model": "grok-3",
+            "verdict": "PASS",
+            "diff_commit_sha": init_sha,
+            "summary": "Verified 0444 permissions and concurrency.",
+            "checks": [{"command": "python3 -m unittest tests.test_snapshots", "exit_code": 0, "output": "OK"}],
+        },
+    )
+    client.call(
+        "submit_verdict",
+        {
+            "task_id": t_done["id"],
+            "stage": 2,
+            "agent_id": "head-neon-demo",
+            "model": "gemini-4-neon",
+            "verdict": "PASS",
+            "diff_commit_sha": init_sha,
+            "summary": "Head Stage 2 double-check passed.",
+            "checks": [{"command": "python3 -m unittest tests.test_snapshots", "exit_code": 0, "output": "OK"}],
+        },
+    )
+    client.call(
+        "land_task",
+        {
+            "task_id": t_done["id"],
+            "head_agent_id": "head-neon-demo",
+            "landed_commit_sha": init_sha,
+            "sync_live_sha": init_sha,
+            "sync_local_sha": init_sha,
+            "sync_github_sha": init_sha,
+        },
+    )
+
+    # 6. HELD specialist task
+    t_held = client.call(
+        "create_task",
+        {
+            "project_id": "demo-board",
+            "title": "Adjust top bar glass blur radius",
+            "description": "Fable specialist visual tweak.",
+            "reality_evidence": "Checked theme/bar.qml.",
+            "target_paths": ["theme/bar.qml"],
+            "agent_id": "head-neon-demo",
+        },
+    )
+    client.call(
+        "hold_task",
+        {
+            "task_id": t_held["id"],
+            "reason": "Awaiting Owner unlock token for [LOCK: FABLE] theme/bar.qml",
+            "agent_id": "head-neon-demo",
+        },
+    )
+
+    # Sample Agent Recommendation / Proposal (submitted out-of-scope by builder, vetted by Head)
+    sample_prp = client.call(
+        "propose",
+        {
+            "project_id": "demo-board",
+            "author_agent": "builder-sonnet-4",
+            "author_model": "claude-3-7-sonnet",
+            "related_task_id": t_build["id"],
+            "title": "Add lock-glob negative cache telemetry to daemon ping",
+            "rationale": (
+                "While refactoring locks.py for T-0002, noticed repeated glob misses on src/** paths. "
+                "Keeping T-0002 strictly in scope, but a tiny hit/miss counter in ping would make lock tuning observable."
+            ),
+            "area": "performance",
+            "impact": "med",
+        },
+    )
+    client.call(
+        "review_proposal",
+        {
+            "proposal_id": sample_prp["id"],
+            "head_agent_id": "head-neon-demo",
+            "head_note": "Clean 20-line follow-up after T-0002 lands; zero risk to lock semantics.",
+            "recommendation": "bring_to_owner",
+        },
+    )
+
+    # Live cross-model board feed notes
+    client.call(
+        "post_message",
+        {
+            "project_id": "demo-board",
+            "author_role": "head",
+            "author_id": "head-neon-demo",
+            "model": "gemini-4-neon",
+            "body": "Demo workspace booted — select any row with ↑↓, press i ideas, r rules, a approvals, s sync, q quit.",
+        },
+    )
+    client.call(
+        "post_message",
+        {
+            "project_id": "demo-board",
+            "author_role": "verifier",
+            "author_id": "verifier-grok-3",
+            "model": "grok-3",
+            "task_id": t_s2["id"],
+            "body": "Stage 1 PASS recorded with zero stderr suppression; ready for Head Stage 2.",
+        },
+    )
+
+    # Run reconciler so 3-way badges + unmerged branch alert + 0444 snapshots populate immediately
+    client.call("reconcile_project", {"project_id": "demo-board", "run_health": False})
+    return ctrl_home
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Launch isolated interactive demo for `nyx-board ui`.")
+    parser.add_argument(
+        "--demo-dir",
+        default=str(ROOT / ".nyxus-dev" / "demo"),
+        help="Isolated directory for demo DB/repo/socket (default <engine>/.nyxus-dev/demo)",
+    )
+    parser.add_argument("--seed-only", action="store_true", help="Seed demo data and stop daemon without launching TUI")
+    args = parser.parse_args()
+
+    demo_dir = Path(args.demo_dir).expanduser().resolve()
+    ctrl_home = seed_demo(demo_dir)
+
+    if args.seed_only:
+        cfg = resolve_config(home_dir=ctrl_home, auto_start_daemon=False)
+        ControlPlaneClient(cfg, client_kind="cli").stop_daemon()
+        print(f"Demo seeded cleanly at {demo_dir}")
+        return 0
+
+    ui_bin = ROOT / "bin" / "nyx-board-ui"
+    stop_hb = threading.Event()
+    cfg = resolve_config(home_dir=ctrl_home, auto_start_daemon=False)
+
+    def _keep_head_alive() -> None:
+        hb_client = ControlPlaneClient(cfg, client_kind="cli")
+        while not stop_hb.wait(60.0):
+            try:
+                hb_client.call(
+                    "heartbeat_head",
+                    {"project_id": "demo-board", "agent_id": "head-neon-demo"},
+                )
+            except Exception:
+                break
+
+    hb_thread = threading.Thread(target=_keep_head_alive, name="demo-head-hb", daemon=True)
+    hb_thread.start()
+    try:
+        proc = subprocess.run(
+            [str(ui_bin), "--home", str(ctrl_home), "--project", "demo-board"],
+            check=False,
+        )
+        return proc.returncode
+    finally:
+        stop_hb.set()
+        ControlPlaneClient(cfg, client_kind="cli").stop_daemon()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -5,8 +5,14 @@ pushed, installed, or wired into your live setup. The live board
 (`~/Projects/nyxus-board-32`, `~/.local/bin/nyxus-board-32`), the live
 `board.db`, Nyxus-Suxyn and any private locked paths were not modified.
 
+**New here?** `./install.sh` from the repository root installs everything in
+about a minute with no sudo and no network: the `nyx-board` control-plane
+engine (bundled under `engine/`), this Cockpit, Nyxus Pocket and
+`nyx-hub-init`. See [section 0](#0-install-in-60-seconds).
+
 Contents
 
+0. [Install in 60 seconds](#0-install-in-60-seconds)
 1. [Test-drive it](#1-test-drive-it)
 2. [What is on the screen](#2-what-is-on-the-screen)
 3. [Keys and mouse](#3-keys-and-mouse)
@@ -28,6 +34,50 @@ Contents
 19. [Not verified, and known limits](#19-not-verified-and-known-limits)
 
 ---
+
+## 0. Install in 60 seconds
+
+```
+git clone https://github.com/Joeythekidd/Nyxus-Control-Hub
+cd Nyxus-Control-Hub
+./install.sh                              # ~/.local/share/nyxus-control-hub + ~/.local/bin
+cd /path/to/your/repo && nyx-hub-init     # register the repo on your local board
+nyxus-board-32 --here --project <slug>    # the Cockpit (nyx-hub-init prints the exact line)
+```
+
+Needs Python 3.11+ and git; nothing else is downloaded. What lands where:
+
+| Path | What |
+|---|---|
+| `~/.local/share/nyxus-control-hub/` | a copy of `engine/`, `bin/`, `nyxus_board32/`, `scripts/`, `share/`, `examples/` |
+| `~/.local/bin/` | links: `nyx-board`, `nyx-board-mcp`, `nyx-board-wait`, `nyx-board-daemon`, `nyx-board-gate`, `nyx-board-ui`, `nyx-board-ui-toggle`, `nyxus-board-32`, `nyxus-statusline`, `nyxus-pocket`, `nyx-hub-init` |
+| `~/.nyxus/control/` | the board itself (`board.db`, socket), created on first use; `NYX_BOARD_HOME` (or `NYXUS_BOARD_HOME`) moves it |
+
+| `install.sh` option | Does |
+|---|---|
+| `--prefix DIR` / `--bin-dir DIR` | install somewhere else (default `~/.local`, `<prefix>/bin`) |
+| `--link` | developer mode: link the commands to this checkout instead of copying |
+| `--with-tui` | a venv with Textual for `nyx-board ui` (the only option that downloads) |
+| `--dry-run` | print the plan, change nothing |
+| `--check` | what is installed, whether the board answers, next steps |
+| `--uninstall` | remove exactly the links and folder it created; `~/.nyxus` and your settings stay |
+| `--force` | a command name already taken by something else is moved aside as `NAME.bak-<time>` (never deleted); without it the installer stops and changes nothing |
+
+`nyx-hub-init` (run inside any git repo, or `--repo PATH --project SLUG`)
+registers the repo with `nyx-board project add`, with the starter path locks
+(`secrets/**`, `security/**`, `infra/**`, `protected/**`, `.env` and key
+files, plus your own `~/.config/nyxus-board/locked-paths.list`; see
+`nyx-board locks defaults`). It then prints the write-gate hook block for your
+agent program (`--harness claude-code|antigravity|codex|gemini|grok|all`), the
+MCP server entry, and the three commands to start. It edits no settings file,
+and it does not install the board's git hooks unless you pass `--git-hooks`
+(they refuse direct commits on the ship branch, so work flows through
+tickets). `--dry-run` registers nothing; running it twice is safe.
+
+Owner-only actions (unlock tokens, lane pause, gate mode) are confirmed with
+a one-time code typed on a real terminal, which the daemon verifies through
+Linux `SO_PEERCRED` and `/proc`. On macOS the board, CLI, MCP server and
+Cockpit run, but those Owner confirmations are not available yet.
 
 ## 1. Test-drive it
 
@@ -301,10 +351,11 @@ The Stage Queue view reads any board. Staged tasks, dependencies, lanes and
 lane pause need the board engine to know about them, and that engine work is
 in its own repository:
 
-- **Where:** `~/Projects/nyxus-board-queue-deck`, branch `feat/queue-deck`,
-  a standalone clone made from the `nyxus-board-gate` code at `457eee9`. It
-  has no remote. The live `~/Projects/nyxus-board`, the `nyxus-board-gate`
-  worktree and the live `board.db` were not touched.
+- **Where:** bundled in this repository under `engine/` (its own README,
+  docs and 173-test suite included), scrubbed for public release: the
+  machine name comes from `$NYXUS_MACHINE` or the hostname, and the starter
+  locks are generic. It started as a standalone clone of the
+  `nyxus-board-gate` code at `457eee9`.
 - **Commits:** `b92839a` engine, `9b197f2` socket / CLI / MCP, `8668d0f`
   `bin/nyx-board-wait`, `543e741` tests, `d7c01bb` its own guide,
   `docs/QUEUE-DECK.md`.
@@ -345,7 +396,7 @@ paused lane's waiter gets nothing.
 
 **Putting it on the live board** is the Owner's and Head's to do, and only
 after it passes your normal gate. Follow "Adopting it on the live board" in
-`~/Projects/nyxus-board-queue-deck/docs/QUEUE-DECK.md`. In short:
+`engine/docs/QUEUE-DECK.md`. In short:
 
 1. Land it through Stage 1 and Stage 2 like any other change.
 2. Back up `board.db` with SQLite's backup API (the guide has the
@@ -650,10 +701,13 @@ tests/run_all.sh          every suite, real exit codes, nothing silenced
 
 | Suite | What it proves |
 |---|---|
+| `engine/tests/` | the bundled `nyx-board` engine: SQLite truth, Head leases, tickets, the 3-party gate, locks and deletions, hooks and `aw-merge`, reconciler, snapshots, socket daemon, MCP server, write gate, Queue Deck, TUI, starter locks and the hostname default (`pytest engine/tests`) |
+| `tests/test_dropin_install.py` | `./install.sh` into a throwaway prefix with no sudo (stubs record any call) and no network (a namespace without one, where the kernel allows); every command starts; `nyx-hub-init` registers a fresh repo with `NYXUS_BOARD_HOME`, `nyx-board boot` reports it, a rerun is a no-op; `--check`, `--dry-run`, `--link`, `--force` (moves aside, never deletes) and `--uninstall` (keeps the board data) |
+| `tests/test_public_clean.py` | no personal data in any tracked file, `engine/**`, `install.sh` and `bin/nyx-hub-init` included: home paths, webmail addresses, tailnet names and addresses, API keys, this machine's own login and host names, and any private word list kept outside the repo |
 | `tests/test_agent_jail.py` | the real bwrap jail: what an agent can and cannot see or write |
 | `tests/test_cockpit_v2.py` | cockpit, messages, Owner actions, alerts, git, private lock guard, usage, watchdog, deck, mission scene, against a temporary board and database |
 | `tests/test_desk_v2.py` | layout at five sizes (no gaps, no blank slabs, nothing crammed), network panel, budgets, phone push to a local server, tmux agents surviving their window |
-| `tests/test_queue_engine.py` | the Stage Queue against the real Queue Deck engine on a temporary database: dependencies, pre-staged tickets, lane pause with the code, instant wake-ups, unlock on landing (skipped if `~/Projects/nyxus-board-queue-deck` is absent) |
+| `tests/test_queue_engine.py` | the Stage Queue against the real Queue Deck engine on a temporary database: dependencies, pre-staged tickets, lane pause with the code, instant wake-ups, unlock on landing (the bundled `engine/`; `NYXUS_QUEUE_DECK` points it at another) |
 | `tests/test_pocket.py` | Nyxus Pocket over HTTP on 127.0.0.1: PIN hash and lockout, host / origin / CSRF checks, permissions, Owner actions with the board's code typed (and a wrong one), tokens never returned, root scripts read-only, agents only in detached tmux, audit log, the page's script checked with Node |
 | `tests/test_vault_script.py` | the vault script's dry run, refusals, and that it never touches a locked folder |
 | `tests/run_pty.py --resize` | a real pseudo-terminal: keys, SGR mouse clicks and wheel, resizes, and the terminal restored after quit, crash, SIGTERM and SIGHUP |

@@ -1160,32 +1160,40 @@
   <div class="wrap">
     <p class="eyebrow">08 · Get it</p>
     <h2>Quick Start on your own machine</h2>
-    <p class="sub">Python 3 standard library only, licensed GPL-3.0-or-later. Nothing phones home, nothing opens a public port,
-      and every installer prints a dry-run plan before touching a file.</p>
+    <p class="sub">One command installs the whole hub (the <code>nyx-board</code> control plane, the 32-inch Cockpit,
+      Nyxus Pocket and <code>nyx-hub-init</code>) in about a minute: no sudo, no network, Python 3.11+ standard library
+      only, licensed GPL-3.0-or-later. Nothing phones home, nothing opens a public port, and every installer has a
+      <code>--dry-run</code> that shows the plan before it touches a file.</p>
 
     <div class="grid two">
       <div class="card">
-        <span class="step-num">Step 1 · Clone</span>
-        <h3>Fetch the repository</h3>
-        <p>Clone from GitHub. Optional host tools: <code>bwrap</code> for the project jail, <code>tmux</code> for session
-          survival, <code>hyprctl</code> + <code>ghostty</code> for monitor pinning, and <code>nvidia-smi</code> for GPU
-          vitals.</p>
+        <span class="step-num">Step 1 · Clone &amp; install</span>
+        <h3>One command, no sudo, no network</h3>
+        <p><code>./install.sh</code> copies the hub to <code>~/.local/share/nyxus-control-hub</code> and links
+          <code>nyx-board</code>, <code>nyx-board-mcp</code>, <code>nyx-board-wait</code>, <code>nyxus-board-32</code>,
+          <code>nyxus-pocket</code> and <code>nyx-hub-init</code> into <code>~/.local/bin</code>. It never overwrites a
+          command it did not install; <code>--check</code> and <code>--uninstall</code> do what they say and leave your
+          board data alone.</p>
         <div class="cmd-box">
-          <div class="cmd-head"><span>shell · clone</span><button type="button" class="copy-btn">Copy</button></div>
-          <pre><code>git clone https://github.com/Joeythekidd/Nyxus-Control-Hub.git
-cd Nyxus-Control-Hub</code></pre>
+          <div class="cmd-head"><span>shell · install</span><button type="button" class="copy-btn">Copy</button></div>
+          <pre><code>git clone https://github.com/Joeythekidd/Nyxus-Control-Hub
+cd Nyxus-Control-Hub
+./install.sh</code></pre>
         </div>
       </div>
 
       <div class="card">
-        <span class="step-num">Step 2 · 32-inch cockpit</span>
-        <h3>Launch here or enable autostart</h3>
-        <p>Test-drive directly in your current terminal (<code>Q</code> quits cleanly), or enable the login watcher to park
-          on workspace 9 and pin to <code>HDMI-A-1</code> whenever it connects.</p>
+        <span class="step-num">Step 2 · Onboard a repo &amp; open the Cockpit</span>
+        <h3>Register any git repo in one command</h3>
+        <p><code>nyx-hub-init</code> puts the repo on your local board with starter path locks (<code>secrets/**</code>,
+          <code>security/**</code>, <code>infra/**</code>, <code>protected/**</code>, <code>.env</code> and key files), then
+          prints the write-gate hook block, the MCP server entry and the exact launch commands. It edits no settings file
+          for you. Then open the Cockpit in your terminal (<code>Q</code> quits cleanly), or run
+          <code>nyxus-board-32 --autostart on</code> to park it on workspace 9 and pin it to <code>HDMI-A-1</code>.</p>
         <div class="cmd-box">
-          <div class="cmd-head"><span>shell · cockpit</span><button type="button" class="copy-btn">Copy</button></div>
-          <pre><code>bin/nyxus-board-32 --here
-bin/nyxus-board-32 --autostart on</code></pre>
+          <div class="cmd-head"><span>shell · onboard</span><button type="button" class="copy-btn">Copy</button></div>
+          <pre><code>cd /path/to/your/repo &amp;&amp; nyx-hub-init
+nyxus-board-32 --here</code></pre>
         </div>
       </div>
 
@@ -1196,7 +1204,7 @@ bin/nyxus-board-32 --autostart on</code></pre>
           and publish privately to your own tailnet on port <code>8377</code>.</p>
         <div class="cmd-box">
           <div class="cmd-head"><span>shell · pocket</span><button type="button" class="copy-btn">Copy</button></div>
-          <pre><code>bin/nyxus-board-32 --pocket-setup
+          <pre><code>nyxus-board-32 --pocket-setup
 scripts/install-pocket-service.sh --apply
 tailscale serve --bg 8377</code></pre>
         </div>
@@ -1236,7 +1244,8 @@ chmod 600 ~/.config/nyxus-board-32/locked-words.list</code></pre>
         touched.</p>
       <div class="cmd-box">
         <div class="cmd-head"><span>shell · tests</span><button type="button" class="copy-btn">Copy</button></div>
-        <pre><code>bash tests/run_all.sh</code></pre>
+        <pre><code>bash tests/run_all.sh
+./install.sh --check</code></pre>
       </div>
       <div class="cta">
         <a class="btn primary" href="https://github.com/Joeythekidd/Nyxus-Control-Hub">View on GitHub<small>Joeythekidd/Nyxus-Control-Hub</small></a>

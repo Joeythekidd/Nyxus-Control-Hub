@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nyxus-board"
+version = "0.1.0"
+description = "Standalone, model-agnostic agent control plane with SQLite truth, 3-party verification gates, UNIX socket daemon, CLI, and MCP server."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+tui = ["textual>=1.0"]
+
+[project.scripts]
+nyx-board = "nyxus_board.cli:main"
+nyx-board-daemon = "nyxus_board.daemon:main"
+nyx-board-mcp = "nyxus_board.mcp_server:main"
+nyx-aw-merge = "nyxus_board.cli:main_aw_merge"
+nyx-board-ui = "nyxus_board.tui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

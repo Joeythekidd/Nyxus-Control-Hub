@@ -356,5 +356,27 @@ class ShowcasePage(unittest.TestCase):
                 )
 
 
+    def test_quick_start_is_the_one_command_drop_in_install(self) -> None:
+        with open(ROOT_SHOWCASE, "rb") as a, open(SHOWCASE, "rb") as b:
+            self.assertEqual(a.read(), b.read(), "the two showcase pages must be byte-identical")
+        for page in self.pages:
+            parser = page["parser"]
+            with self.subTest(page=page["label"]):
+                self.assertIn("get", parser.section_text)
+                get_text = " ".join("".join(parser.section_text["get"]).split())
+                for needle in (
+                    "git clone https://github.com/Joeythekidd/Nyxus-Control-Hub cd Nyxus-Control-Hub ./install.sh",
+                    "cd /path/to/your/repo && nyx-hub-init nyxus-board-32 --here",
+                    "no sudo, no network",
+                    "--uninstall",
+                ):
+                    self.assertIn(needle, get_text, f"#get is missing {needle!r}")
+                self.assertNotIn("bin/nyxus-board-32 --here", get_text,
+                                 "the Quick Start should use the installed command, not the checkout path")
+                self.assertTrue(os.access(os.path.join(ROOT, "install.sh"), os.X_OK), "install.sh must be executable")
+                self.assertTrue(os.access(os.path.join(ROOT, "bin", "nyx-hub-init"), os.X_OK),
+                                "bin/nyx-hub-init must be executable")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

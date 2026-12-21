@@ -3,15 +3,15 @@
 
     python3 tests/test_queue_engine.py [-v]
 
-The engine lives on branch feat/queue-deck of ~/Projects/nyxus-board-queue-deck
-(a standalone clone; the live nyxus-board is not involved). This suite runs
-that engine's own `nyx-board` against a throwaway NYX_BOARD_HOME and drives
+The engine is the one bundled in this repo under engine/ (the live
+nyxus-board is not involved). This suite runs that engine's own `nyx-board`
+against a throwaway NYX_BOARD_HOME and drives
 the cockpit on top of it: staged cards and their dependencies, pre-staged
 tickets, lane pause / resume and priority through the Owner sheet, automatic
 unlock on landing, and the zero-stall wake-ups of nyx-board-wait.
 
-Set NYXUS_QUEUE_DECK=/path/to/clone to point at another checkout. Without an
-engine checkout the suite is skipped, and says so.
+Set NYXUS_QUEUE_DECK=/path/to/engine to point at another engine checkout.
+Without an engine the suite is skipped, and says so.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import sys
 import time
 import unittest
 
-ENGINE = os.environ.get("NYXUS_QUEUE_DECK") or os.path.expanduser("~/Projects/nyxus-board-queue-deck")
+ENGINE = os.environ.get("NYXUS_QUEUE_DECK") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine")
 CLI = os.path.join(ENGINE, "bin", "nyx-board")
 WAIT = os.path.join(ENGINE, "bin", "nyx-board-wait")
 HAVE = os.access(CLI, os.X_OK) and os.access(WAIT, os.X_OK)

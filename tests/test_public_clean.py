@@ -6,18 +6,30 @@
 Verifies:
   1. privlocks.py behavior (empty default, env var parsing, locked-words.list
      parsing, symlink resolution, and text/path matching);
-  2. repository public hygiene across all tracked non-binary files:
-     - zero hardcoded /home/<user> paths,
+  2. repository public hygiene across every tracked (and not-yet-committed,
+     not-ignored) non-binary file, INCLUDING the bundled engine (engine/**),
+     install.sh and bin/nyx-hub-init:
+     - zero hardcoded /home/<user> or /Users/<user> paths,
      - zero "tailscale funnel" references in non-test scripts/docs,
-     - zero hits against NYXUS_REFUSE_LIST or ~/.config/nyxus/bake-refuse.list
-       when that external refuse list is present.
+     - zero personal webmail addresses, Tailscale CGNAT addresses or real
+       *.ts.net host names (tests may use the documented placeholders only),
+     - zero API keys or private-key blocks,
+     - zero occurrences of this machine's own identity words (the login name
+       and the hostname's parts, derived at run time so that the words
+       themselves never have to be written into the repository),
+     - zero hits against private word lists kept OUTSIDE the repository:
+       NYXUS_REFUSE_LIST or ~/.config/nyxus/bake-refuse.list,
+       NYXUS_PRIVATE_WORDS (comma separated) and
+       ~/.config/nyxus-board/private-words.list (one per line).
 """
 
 from __future__ import annotations
 
+import getpass
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -34,9 +46,11 @@ BINARY_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf
 
 
 def _tracked_text_files() -> list[str]:
-    out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+    """Tracked files plus new files not yet committed (but not git-ignored ones)."""
+    out = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+                                  cwd=ROOT, text=True)
     files: list[str] = []
-    for rel in out.splitlines():
+    for rel in sorted(set(out.splitlines())):
         if not rel:
             continue
         _, ext = os.path.splitext(rel.lower())
@@ -51,6 +65,82 @@ def _tracked_text_files() -> list[str]:
             continue
         files.append(rel)
     return files
+
+
+# Placeholders that real accounts, machines and tailnets never use.
+WEBMAIL_DOMAINS = ("gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
+                   "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.net")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+MAC_HOME_RE = re.compile(r"/Users/(?!Shared\b)[A-Za-z0-9._-]+")
+CGNAT_RE = re.compile(r"\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}\b")
+TS_HOST_RE = re.compile(r"\b[a-z0-9-]+\.([a-z0-9-]+)\.ts\.net\b", re.I)
+TEST_PLACEHOLDER_IPS = frozenset({"100.64.0.1"})
+TEST_PLACEHOLDER_TAILNETS = frozenset({"tail1234"})
+SECRET_RES = (
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}"),
+    re.compile(r"\bsk-[A-Za-z0-9]{32,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+)
+# Identity parts too generic to mean anything (CI runners, stock hostnames).
+GENERIC_IDENTITY = frozenset({
+    "root", "user", "users", "runner", "runneradmin", "admin", "ubuntu", "debian", "fedora", "arch", "linux",
+    "localhost", "local", "localdomain", "home", "build", "builder", "test", "tests", "dev", "devbox", "box",
+    "host", "server", "desktop", "laptop", "macbook", "macbook-pro", "imac", "mac", "github", "gitlab", "docker",
+    "container", "codespaces", "vscode", "nyxus", "suxyn", "lan", "internal", "pro", "air", "mini",
+})
+
+
+def _identity_words() -> list[str]:
+    """This machine's own identity words, so a leak is caught without naming them in the repo."""
+    raw: list[str] = []
+    try:
+        raw.append(getpass.getuser())
+    except (KeyError, OSError):
+        pass
+    raw.append(os.path.basename(os.path.expanduser("~").rstrip(os.sep)))
+    try:
+        raw.extend(re.split(r"[-._]+", socket.gethostname()))
+    except OSError:
+        pass
+    words: list[str] = []
+    for w in raw:
+        w = (w or "").strip().lower()
+        if len(w) >= 4 and not w.isdigit() and w not in GENERIC_IDENTITY and w not in words:
+            words.append(w)
+    return words
+
+
+def _private_words() -> list[str]:
+    """Extra private words kept outside the repo (env or config file); never committed."""
+    words: list[str] = []
+    for part in re.split(r"[,\n]+", os.environ.get("NYXUS_PRIVATE_WORDS", "")):
+        if part.strip():
+            words.append(part.strip().lower())
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    path = os.path.join(cfg, "nyxus-board", "private-words.list")
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.strip()
+                if s and not s.startswith("#"):
+                    words.append(s.lower())
+    return words
+
+
+def _scan(pattern_check, *, skip_tests: bool = False) -> list[str]:
+    hits: list[str] = []
+    for rel in _tracked_text_files():
+        if skip_tests and (rel.startswith("tests/") or "/tests/" in rel):
+            continue
+        with open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace") as fh:
+            for lineno, line in enumerate(fh, 1):
+                for found in pattern_check(rel, line):
+                    hits.append(f"{rel}:{lineno}: {found}")
+    return hits
 
 
 def _load_refuse_entries(path: str | None = None) -> list[str]:
@@ -146,6 +236,62 @@ class PrivlocksUnitTest(unittest.TestCase):
 
 
 class PublicHygieneAuditTest(unittest.TestCase):
+    def test_scan_covers_the_bundled_engine_and_installer(self) -> None:
+        files = set(_tracked_text_files())
+        for must in ("install.sh", "bin/nyx-hub-init", "engine/README.md", "engine/pyproject.toml",
+                     "engine/bin/nyx-board", "engine/bin/nyx-board-mcp", "engine/bin/nyx-board-wait",
+                     "engine/src/nyxus_board/cli.py", "engine/src/nyxus_board/config.py",
+                     "engine/src/nyxus_board/constitution.py", "engine/src/nyxus_board/locks.py",
+                     "engine/src/nyxus_board/default_locks.py", "engine/docs/write-gate.md",
+                     "engine/contrib/hyprland-nyx-board.conf", "engine/tests/test_writegate.py"):
+            self.assertIn(must, files, f"{must} is not covered by the hygiene scan")
+        self.assertGreater(sum(1 for f in files if f.startswith("engine/")), 50)
+
+    def test_no_mac_home_paths(self) -> None:
+        hits = _scan(lambda rel, line: [m.group(0) for m in MAC_HOME_RE.finditer(line)])
+        self.assertEqual(hits, [], "Hardcoded /Users/<user> paths found:\n" + "\n".join(hits))
+
+    def test_no_personal_webmail_addresses(self) -> None:
+        def check(rel: str, line: str) -> list[str]:
+            return [m.group(0) for m in EMAIL_RE.finditer(line)
+                    if m.group(1).lower() in WEBMAIL_DOMAINS]
+        hits = _scan(check)
+        self.assertEqual(hits, [], "Personal e-mail addresses found:\n" + "\n".join(hits))
+
+    def test_no_tailnet_addresses_or_host_names(self) -> None:
+        def check(rel: str, line: str) -> list[str]:
+            in_tests = rel.startswith("tests/") or "/tests/" in rel
+            found = [ip for ip in CGNAT_RE.findall(line) if not (in_tests and ip in TEST_PLACEHOLDER_IPS)]
+            found += [m.group(0) for m in TS_HOST_RE.finditer(line)
+                      if not (in_tests and m.group(1).lower() in TEST_PLACEHOLDER_TAILNETS)]
+            return found
+        hits = _scan(check)
+        self.assertEqual(hits, [], "Tailscale addresses or host names found:\n" + "\n".join(hits))
+
+    def test_no_api_keys_or_private_keys(self) -> None:
+        hits = _scan(lambda rel, line: [m.group(0)[:12] + "..." for rx in SECRET_RES for m in rx.finditer(line)])
+        self.assertEqual(hits, [], "Secrets found:\n" + "\n".join(hits))
+
+    def test_no_identity_words_of_this_machine(self) -> None:
+        words = _identity_words()
+        if not words:
+            self.skipTest("no distinctive login or host name on this machine to check for")
+        def check(rel: str, line: str) -> list[str]:
+            low = line.lower()
+            return [f"identity word #{i + 1}" for i, w in enumerate(words) if w in low]
+        hits = _scan(check)
+        self.assertEqual(hits, [], "This machine's login or host name appears in the repo:\n" + "\n".join(hits))
+
+    def test_no_private_words_from_outside_the_repo(self) -> None:
+        words = _private_words()
+        if not words:
+            self.skipTest("no NYXUS_PRIVATE_WORDS or ~/.config/nyxus-board/private-words.list on this machine")
+        def check(rel: str, line: str) -> list[str]:
+            low = line.lower()
+            return [f"private word #{i + 1}" for i, w in enumerate(words) if w in low]
+        hits = _scan(check)
+        self.assertEqual(hits, [], "Private words found:\n" + "\n".join(hits))
+
     def test_no_hardcoded_home_user_paths(self) -> None:
         hits: list[str] = []
         for rel in _tracked_text_files():

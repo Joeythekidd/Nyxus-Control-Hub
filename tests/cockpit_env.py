@@ -154,8 +154,12 @@ class World:
 
     def close(self) -> None:
         if self._saved is not None:
+            # pytest keeps its own bookkeeping in PYTEST_* variables while a test
+            # runs and deletes them afterwards; leave those exactly as they are now.
+            runner = {k: v for k, v in os.environ.items() if k.startswith("PYTEST_")}
             os.environ.clear()
-            os.environ.update(self._saved)
+            os.environ.update({k: v for k, v in self._saved.items() if not k.startswith("PYTEST_")})
+            os.environ.update(runner)
             self._saved = None
         self.fb.stop()
 
