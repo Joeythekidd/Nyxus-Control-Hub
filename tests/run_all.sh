@@ -16,6 +16,7 @@ run() {
 }
 run "bundled nyx-board engine (engine/tests)" env PYTHONPATH=engine/src python3 -m unittest discover -s engine/tests
 run "60-second drop-in install (install.sh, nyx-hub-init)" python3 tests/test_dropin_install.py
+run "default project auto-detection (PRP-0130)" python3 tests/test_autoproject.py
 run "agent jail (real bwrap)"            python3 tests/test_agent_jail.py
 run "cockpit, alerts, watchdog, usage"   python3 tests/test_cockpit_v2.py
 run "layout, network, budgets, phone, tmux" python3 tests/test_desk_v2.py
@@ -23,6 +24,8 @@ run "Stage Queue on the Queue Deck engine" python3 tests/test_queue_engine.py
 run "Nyxus Pocket (phone companion)"     python3 tests/test_pocket.py
 run "Nyxus Pocket systemd user service"  python3 tests/test_pocket_service.py
 run "Control Hub v2 showcase page"       python3 tests/test_showcase.py
+run "showcase inline JS (node --check)"  python3 tests/check_inline_js.py
+run "GitHub Actions CI workflow"         python3 tests/test_ci_workflow.py
 run "privlocks & public release hygiene" python3 tests/test_public_clean.py
 run "owner vault script (dry run only)"  python3 tests/test_vault_script.py
 run "real terminal: keys, mouse, resize" python3 tests/run_pty.py --seconds 2 --resize \

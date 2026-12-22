@@ -482,7 +482,7 @@ class OwnerChallengeModal(ModalScreen[tuple[str, str] | None]):
             yield Static(
                 f"[#71717a]Action:[/] [#f4f4f5]{_esc(self.action_label)}[/]\n"
                 f"[#71717a]Code:[/]   [bold #a5b4fc]{_esc(self.expected_code)}[/]\n"
-                "[#71717a]Verified via SO_PEERCRED + /proc TTY + single-use daemon challenge[/]"
+                "[#71717a]Verified via kernel peer credentials + real TTY + single-use daemon challenge[/]"
             )
             yield Input(placeholder=f"Type {self.expected_code} and press Enter", id="challenge-input")
             yield Static("", id="challenge-error", classes="error-line")
@@ -2695,7 +2695,7 @@ class NyxusBoardApp(App[None]):
             plv.index = min(prev_idx, len(newest_first) - 1) if not force else 0
 
     # ------------------------------------------------------------------
-    # Owner TTY Challenge Bridge (same daemon SO_PEERCRED + /proc TTY gate)
+    # Owner TTY Challenge Bridge (same daemon peer-credential + TTY gate, Linux and macOS)
     # ------------------------------------------------------------------
 
     def execute_owner_action(self, action_label: str, method: str, params: dict[str, Any]) -> None:

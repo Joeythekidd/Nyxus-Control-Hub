@@ -42,7 +42,11 @@ def normalize_path(raw: str, *, repo_path: str | None = None) -> str:
             )
             return joined
         raise ValidationError(f"Path traversal outside repository is not allowed: {raw!r}")
-    return norm.lstrip("./")
+    # normpath has already dropped any "./" prefix. Never lstrip("./") here: that
+    # strips every leading "." too, turning ".env" into "env" and ".github/x" into
+    # "github/x", so dotfile locks (**/.env, .ssh/**) and dot-dir write globs
+    # (.github/workflows/**) silently stopped matching.
+    return norm
 
 
 def normalize_pattern(pattern: str) -> str:

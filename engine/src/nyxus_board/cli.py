@@ -715,10 +715,33 @@ def _build_parser() -> argparse.ArgumentParser:
     mg_p.add_argument("--source", required=True, help="Source branch or commit SHA to merge")
     mg_p.add_argument("--agent-id", required=True, help="Active Head session agent_id")
     mg_p.add_argument("--task", help="Optional explicit task ID")
-    mg_p.add_argument("--push", action="store_true", help="Push ship_branch to remote after verified fast-forward")
+    mg_p.add_argument("--push", action="store_true", help="Push ship_branch to remote after the verified land")
     mg_p.add_argument("--no-sync-live", action="store_true", help="Skip syncing separate live branch/checkout")
     mg_p.add_argument("--dry-run", action="store_true", help="Run all checks and gates without mutating branches")
     mg_p.add_argument("--unlock-token", action="append", default=[])
+    mg_mode = mg_p.add_mutually_exclusive_group()
+    mg_mode.add_argument(
+        "--ff-only",
+        dest="merge_mode",
+        action="store_const",
+        const="ff-only",
+        help="Fast-forward ship_branch to the verified commit (the default)",
+    )
+    mg_mode.add_argument(
+        "--no-ff",
+        dest="merge_mode",
+        action="store_const",
+        const="no-ff",
+        help='Record a "Land T-XXXX: <title>" merge commit on ship_branch (tree = the verified tree) instead '
+        "of fast-forwarding; every check is the same",
+    )
+    mg_p.set_defaults(merge_mode="ff-only")
+    mg_p.add_argument(
+        "-m",
+        "--message",
+        dest="merge_message",
+        help='Merge commit message for --no-ff (default: "Land <task>: <task title>")',
+    )
 
     sd_p = sub.add_parser(
         "systemd-units",
@@ -1582,6 +1605,8 @@ def _dispatch(args: argparse.Namespace, client: ControlPlaneClient) -> Any:
             sync_live=not bool(args.no_sync_live),
             dry_run=bool(args.dry_run),
             unlock_tokens=args.unlock_token or None,
+            merge_mode=args.merge_mode,
+            merge_message=args.merge_message,
         )
 
     if cmd == "systemd-units":
@@ -1936,12 +1961,16 @@ def _render_human(args: argparse.Namespace, res: Any) -> None:
             print(
                 f"aw-merge DRY-RUN PASSED | project={res['project_id']} | task={res['task_id']} "
                 f"| {res['source_ref']} ({res['source_sha'][:12]}) -> {res['target_branch']} "
+                f"| mode={res.get('merge_mode', 'ff-only')} "
                 f"| Stage1={res['stage1_verification_id']} Stage2={res['stage2_verification_id']}"
             )
+            if res.get("merge_message"):
+                print(f"  merge message: {res['merge_message']}")
         else:
+            merge = f" | merge={res['merge_commit_sha'][:12]}" if res.get("merge_commit_sha") else ""
             print(
                 f"aw-merge LANDED | project={res['project_id']} | task={res['task']['id']} "
-                f"| commit={res['landed_commit_sha'][:12]} | live={(res['sync_live_sha'] or '-')[:12]} "
+                f"| commit={res['landed_commit_sha'][:12]}{merge} | live={(res['sync_live_sha'] or '-')[:12]} "
                 f"| local={(res['sync_local_sha'] or '-')[:12]} | github={(res['sync_github_sha'] or '-')[:12]}"
             )
         return

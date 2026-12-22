@@ -4,9 +4,16 @@ Every frame is drawn into the buffer, then `render()` emits only the cells
 that changed since the last frame. Together with synchronized output in
 term.py that is what makes the board flicker-free: the terminal never sees
 a clear, and never sees a half-drawn frame.
+
+One cell is one column, always: render() swaps anything the terminal would
+draw wider or narrower for a stand-in, so a border further along the row can
+never be pushed out of line.
 """
 
 from __future__ import annotations
+
+from . import theme
+from .textutil import glyph
 
 Cell = tuple  # (char, fg, bg, bold)
 
@@ -89,7 +96,7 @@ class Canvas:
                             parts.append(f"48;2;{(bg >> 16) & 255};{(bg >> 8) & 255};{bg & 255}")
                             cur_bg = bg
                         add("\x1b[" + ";".join(parts) + "m")
-                    add(ch)
+                    add(ch if " " <= ch <= "~" and len(ch) == 1 else glyph(ch))
                 x = end
         self._prev = cells[:]
         return "".join(out)
@@ -139,12 +146,25 @@ class View:
             cells[i] = (ch, fg, cells[i][2] if bg is None else bg, bold)
 
     def text(self, x: int, y: int, s: str, fg: int, bg: int | None = None, bold: bool = False) -> int:
-        """Left-to-right text, clipped. Returns the x just past the text."""
+        """Left-to-right text, clipped. Returns the x just past the text.
+
+        In crisp contrast mode a colour too dim for what is behind it is
+        lifted just enough to read (WCAG AA). Art drawn with put() is not.
+        """
         if not (0 <= y < self.h):
             return x + len(s)
         cells = self._c.cells
         base = (self.y0 + y) * self._c.w + self.x0
         w = self.w
+        if theme.CRISP:
+            need = theme.AA_TEXT if any(map(str.isalnum, s)) else theme.AA_GRAPHIC
+            for ch in s:
+                if 0 <= x < w:
+                    i = base + x
+                    on = cells[i][2] if bg is None else bg
+                    cells[i] = (ch, theme.legible(fg, on, need), on, bold)
+                x += 1
+            return x
         for ch in s:
             if 0 <= x < w:
                 i = base + x

@@ -5,8 +5,40 @@ from __future__ import annotations
 import time
 import unicodedata
 from datetime import datetime
+from functools import lru_cache
 
 _DROP = {"Mn", "Me", "Cf", "Cc", "Cs", "Co", "Cn"}
+_ZWJ = "\u200d"
+
+
+@lru_cache(maxsize=4096)
+def cell_width(ch: str) -> int:
+    """Columns a terminal gives one character: 0, 1 or 2."""
+    o = ord(ch)
+    if 0x20 <= o < 0x7F:
+        return 1
+    # Private-use glyphs (Nerd Font icons) are one column in the grid.
+    if unicodedata.category(ch) in _DROP - {"Co"}:
+        return 0
+    if 0x1160 <= o <= 0x11FF or 0xD7B0 <= o <= 0xD7FF:
+        return 0    # Hangul vowels and finals join the syllable before them
+    if unicodedata.east_asian_width(ch) in ("W", "F") or 0x1F1E6 <= o <= 0x1F1FF or o in (0x2E3A, 0x2E3B):
+        return 2    # CJK, emoji, flag letters, the two- and three-em dash
+    return 1
+
+
+@lru_cache(maxsize=4096)
+def glyph(ch: str) -> str:
+    """What a one-column cell may print for ch: ch itself, or a stand-in.
+
+    The board counts one cell per character. A character the terminal draws
+    two columns wide (or none) would push the rest of its row sideways and
+    tear the borders, whatever panel it came from.
+    """
+    if len(ch) != 1:
+        ch = ch[:1] or " "
+    w = cell_width(ch)
+    return ch if w == 1 else "·" if w else " "
 
 
 def clean(s: object, limit: int = 600) -> str:
@@ -15,21 +47,27 @@ def clean(s: object, limit: int = 600) -> str:
     Feed bodies are markdown written by agents: newlines, **bold**, emoji.
     A cell grid cannot survive a double-width or zero-width character, so
     anything that is not exactly one column wide is dropped or replaced.
+    An emoji built from several characters becomes one dot, not a row of them.
     """
     if s is None:
         return ""
     out = []
-    for ch in str(s)[:limit]:
+    joined = flag = False
+    for ch in unicodedata.normalize("NFC", str(s)[:limit]):
+        after_zwj, joined = joined, ch == _ZWJ
+        second_flag, flag = flag, not flag and 0x1F1E6 <= ord(ch) <= 0x1F1FF
         if ch in "\n\r\t":
             out.append(" ")
             continue
         if ch in "*`":
             continue
         o = ord(ch)
-        if o < 32 or o == 127 or unicodedata.category(ch) in _DROP:
+        if unicodedata.category(ch) in _DROP or cell_width(ch) == 0:
             continue
-        if o >= 0x1F000 or unicodedata.east_asian_width(ch) in ("W", "F"):
-            out.append("·")
+        if o >= 0x1F000 or cell_width(ch) == 2:
+            if not (0x1F3FB <= o <= 0x1F3FF or (second_flag and 0x1F1E6 <= o <= 0x1F1FF)
+                    or (after_zwj and out and out[-1] == "·")):
+                out.append("·")
             continue
         out.append(ch)
     return " ".join("".join(out).split())

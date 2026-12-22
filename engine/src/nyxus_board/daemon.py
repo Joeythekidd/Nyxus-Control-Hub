@@ -258,7 +258,8 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
             )
         if not verify_peer_interactive_tty(peer):
             raise PermissionDeniedError(
-                "Caller is not attached to a real interactive TTY (/proc/<pid>/fd/{0,1}).",
+                "Caller is not attached to a real interactive TTY "
+                "(stdin and stdout must be a terminal: /proc/<pid>/fd on Linux, ps + lsof on macOS).",
                 code="OWNER_TTY_REQUIRED",
             )
         now_mono = time.monotonic()
@@ -279,7 +280,8 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
         return {"challenge_id": challenge_id, "code": code, "expires_in_seconds": 60}
 
     def _compute_verified_owner_tty(self, meta: dict[str, Any], peer: PeerCredentials | None) -> bool:
-        """Independently verify Owner TTY eligibility using SO_PEERCRED + /proc TTY + server challenge."""
+        """Independently verify Owner TTY eligibility: kernel peer credentials (SO_PEERCRED on Linux,
+        LOCAL_PEERCRED + LOCAL_PEERPID on macOS) + a real interactive TTY + the server challenge."""
         client_kind = str(meta.get("client_kind", ""))
         if client_kind == "mcp":
             return False

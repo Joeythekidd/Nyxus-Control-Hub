@@ -1,0 +1,80 @@
+# Every push and pull request, on real Linux and real macOS runners, on the two
+# oldest supported Pythons. Free GitHub-hosted runners only; nothing is
+# deployed and no secret is used.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.12"]
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Runner setup
+        run: |
+          # The suites make throwaway git repos; give them an identity and a branch name.
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+          # macOS keeps UNIX socket paths under 104 bytes and its default TMPDIR is
+          # long; the board daemon's socket lives in a temp folder during tests.
+          if [ "$RUNNER_OS" = "macOS" ]; then echo "TMPDIR=/tmp" >> "$GITHUB_ENV"; fi
+          python --version
+          python3 --version
+          node --version
+          bash --version | head -n 1
+
+      - name: Shell syntax (install.sh, scripts)
+        run: |
+          bash -n install.sh
+          for f in scripts/*.sh; do bash -n "$f"; done
+
+      - name: Showcase inline JavaScript (node --check) and byte-identical copies
+        run: python tests/check_inline_js.py
+
+      - name: Bundled engine (engine/tests)
+        run: PYTHONPATH=engine/src python -m unittest discover -s engine/tests -v
+
+      - name: Public release hygiene (tests/test_public_clean.py)
+        run: python tests/test_public_clean.py -v
+
+      - name: Showcase page (tests/test_showcase.py)
+        run: python tests/test_showcase.py -v
+
+      - name: Drop-in install (install.sh, nyx-hub-init, nyx-board boot, --uninstall)
+        run: python tests/test_dropin_install.py -v
+
+      - name: Default project auto-detection (tests/test_autoproject.py)
+        run: python tests/test_autoproject.py -v

@@ -155,7 +155,8 @@ def mentions(body: str) -> list[str]:
 def empty_snapshot(project: str, registered: bool, note: str = "") -> dict:
     return {
         "ok": registered is False, "error": None if not registered else "connecting…", "fetched": None,
-        "version": 0, "project_id": project, "project": project, "machine": "", "registered": registered,
+        "version": 0, "project_id": project, "project": project or "no project yet", "machine": "",
+        "registered": registered,
         "note": note, "head": None, "counts": {}, "sync": {}, "lanes": [], "others_active": 0, "feed": [],
         "tokens": [], "alerts": {"total": 0, "by_sev": {}, "top": []}, "agents": [], "tasks": [],
         "root_scripts": [], "projects": [], "raw": {}, "queue": None,
@@ -165,12 +166,15 @@ def empty_snapshot(project: str, registered: bool, note: str = "") -> dict:
 class Board(threading.Thread):
     """Polls the board and publishes an immutable snapshot dict."""
 
-    def __init__(self, project: str, cli: str | None = None):
+    def __init__(self, project: str, cli: str | None = None, note: str = ""):
         super().__init__(name="board-poller", daemon=True)
         self.project = project
-        self.registered = True
+        # No project chosen (an empty board, or the daemon was down at start):
+        # show the note, and adopt the best project once the board lists one.
+        self.auto = not project
+        self.registered = bool(project)
         self.cli = cli or cli_path()
-        self.snap: dict = empty_snapshot(project, True)
+        self.snap: dict = empty_snapshot(project, self.registered, note)
         self.projects: list = []          # every registered project (raw rows)
         self.projects_ok = False
         self.daemon_info: dict = {}
@@ -192,6 +196,7 @@ class Board(threading.Thread):
 
     def set_project(self, project: str, registered: bool = True, note: str = "") -> None:
         """Point every panel at another project. The old data is dropped at once."""
+        self.auto = False           # someone chose: never second-guess it
         if project == self.project and registered == self.registered:
             return
         self._gen += 1
@@ -212,15 +217,20 @@ class Board(threading.Thread):
         last_stamp = None
         last_poll = 0.0
         while not self._stop.is_set():
+            now = time.monotonic()
+            # Waiting for a first project (auto): ask for the list every round,
+            # so a repo registered a moment ago shows up at once.
+            if now - self._slow_at >= SLOW_EVERY or not self.projects_ok or self.auto:
+                self._slow_at = now
+                try:
+                    self._poll_projects()
+                except Exception:      # a shape we did not expect: never die
+                    self.projects_ok = False
+                self._adopt()
             gen = self._gen
             project, registered = self.project, self.registered
-            now = time.monotonic()
             try:
-                if now - self._slow_at >= SLOW_EVERY or not self.projects_ok:
-                    self._slow_at = now
-                    self._poll_projects()
-                snap = self._poll(project) if registered else dict(
-                    empty_snapshot(project, False, self.snap.get("note") or ""), fetched=time.time())
+                snap = self._poll(project) if registered else self._unregistered(project)
             except BoardError as e:
                 # Keep the last good data on screen; just mark it stale.
                 snap = dict(self.snap, ok=False, error=str(e))
@@ -245,6 +255,27 @@ class Board(threading.Thread):
                         break
                 elif (stamp != last_stamp and waited >= MIN_GAP) or waited >= IDLE_EVERY:
                     break
+
+    def _unregistered(self, project: str) -> dict:
+        """The snapshot for a project the board does not have (LOCAL, locked, or none chosen yet)."""
+        note = self.snap.get("note") or ""
+        if self.auto:
+            # Nothing chosen yet: say why, and keep saying the right thing as the board comes and goes.
+            from .autoproject import OFFLINE_NOTE, ONBOARD_NOTE
+            note = ONBOARD_NOTE if self.projects_ok else OFFLINE_NOTE
+        snap = dict(empty_snapshot(project, False, note), fetched=time.time())
+        if self.auto and not self.projects_ok:
+            snap.update(ok=False, error="nyx-board is not reachable")
+        return snap
+
+    def _adopt(self) -> None:
+        """Started with no project: take the one autoproject would pick, once there is one."""
+        if not (self.auto and self.projects_ok and self.projects):
+            return
+        from .autoproject import choose, where_am_i
+        pick = choose(self.projects, where_am_i())
+        if pick.project:
+            self.set_project(pick.project, registered=True)
 
     def _poll_projects(self) -> None:
         try:

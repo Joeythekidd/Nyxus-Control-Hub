@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -834,10 +835,16 @@ _NOT_A_HARNESS = _SHELLS | {"python", "python3", "nyx-board", "nyx-board-gate", 
 
 
 class ProcTree:
-    """Reads /proc. Replaced by a fake in tests."""
+    """Reads /proc on Linux, `ps` on macOS. Replaced by a fake in tests."""
+
+    def __init__(self, platform: str | None = None, run=None) -> None:
+        self.platform = platform if platform is not None else sys.platform
+        self._run = run           # macOS: argv -> stdout or None (protocol._run_tool by default)
 
     def stat(self, pid: int) -> tuple[int, str, str] | None:
         """(parent pid, start time, command name) of a process, or None."""
+        if getattr(self, "platform", sys.platform) == "darwin":
+            return self._darwin_stat(pid)
         try:
             with open(f"/proc/{int(pid)}/stat", encoding="utf-8", errors="replace") as f:
                 raw = f.read()
@@ -851,6 +858,35 @@ class ProcTree:
         if len(rest) < 20:
             return None
         return int(rest[1]), rest[19], comm
+
+    def _darwin_stat(self, pid: int) -> tuple[int, str, str] | None:
+        """`ps -o ppid=,lstart=,comm= -p PID`: one line, "PPID Wkd Mon DD HH:MM:SS YYYY /path/to/comm".
+
+        lstart is always five fields, so it is the start time that tells a
+        recycled pid apart, as the /proc start time does on Linux.
+        """
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return None
+        if pid <= 0:
+            return None
+        run = getattr(self, "_run", None)
+        if run is None:
+            from .protocol import _run_tool
+            run = _run_tool
+        out = run(["ps", "-o", "ppid=,lstart=,comm=", "-p", str(pid)])
+        if not out:
+            return None
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        if len(lines) != 1:
+            return None
+        parts = lines[0].split(None, 6)
+        if len(parts) != 7 or not parts[0].isdigit() or not re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", parts[4]):
+            return None
+        start = " ".join(parts[1:6])
+        comm = os.path.basename(parts[6].strip()).lstrip("-")   # "-zsh" is a login shell
+        return int(parts[0]), start, comm
 
     def ancestry(self, pid: int | None) -> list[tuple[int, str, str]]:
         """[(pid, start time, command name)] from the process up to init."""

@@ -118,6 +118,7 @@ class Cockpit:
         self.health: dict[str, dict] = {}
         self.projects: list[P.Project] = []
         self.active = ""                 # path of the project every panel shows
+        self._born = time.monotonic()
         self.side_open = True
         self.side_cur = 0
         self.side_top = 0
@@ -220,11 +221,18 @@ class Cockpit:
         old_key = self.projects[self.side_cur].path if self.projects and self.side_cur < len(self.projects) else None
         self.projects = P.order(merged, busy)
         if not self.active or self.project is None:
-            want = self.app.args.project
-            first = next((p for p in self.projects if p.board_id == want or p.name == want), None)
-            first = first or next((p for p in self.projects if not p.locked), None)
+            # The project asked for (or picked by autoproject, or adopted by the
+            # board poller since). A registered project outside the vault only
+            # shows up once the board's project list is in, so give that a
+            # moment before falling back to the first folder in the sidebar.
+            want = self.app.args.project or self.board.project
+            first = next((p for p in self.projects if want and (p.board_id == want or p.name == want)), None)
+            waiting = first is None and want and not self.board.projects_ok and mono - self._born < 4.0
+            first = first or (None if waiting else next((p for p in self.projects if not p.locked), None))
             if first:
                 self._activate(first, remember=False)
+            elif waiting:
+                self._sig = None             # look again next frame
         if self.project is not None:
             self._point_board(self.project)      # registration may have become known since it was opened
             snap = self.board.snap

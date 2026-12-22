@@ -31,9 +31,9 @@ Works identically across Antigravity (Gemini/Claude), Claude Code, Grok CLI, Cod
 - **Board home.** `~/.nyxus/control` unless `NYX_BOARD_HOME` (or its alias
   `NYXUS_BOARD_HOME`) says otherwise; `NYX_BOARD_DB` / `NYX_BOARD_SOCKET` move
   single files.
-- **Platforms.** Linux and macOS, Python 3.11+. Owner TTY confirmations use
-  Linux `SO_PEERCRED` and `/proc`, so on macOS the Owner-only commands are not
-  available yet; everything else is.
+- **Platforms.** Linux and macOS, Python 3.11+, everything included: Owner
+  TTY confirmations work on both (see the daemon below). CI runs the suites on
+  `ubuntu-latest` and `macos-latest`.
 
 ---
 
@@ -44,7 +44,10 @@ Works identically across Antigravity (Gemini/Claude), Claude Code, Grok CLI, Cod
   - Tables for `projects`, `rules` (seeded with the 12 curated house rules), `model_tiers` (`fast < mid < flagship`), `locks`, `unlock_tokens`, `leases`, `tasks`, `tickets`, `verifications`, `messages`, `drift_alerts`, and `staged_root_scripts`.
 - **UNIX Domain Socket Daemon (`nyx-board-daemon`):**
   - Owns `board.db` behind a `0600` UNIX socket (`board.sock`) from Phase 1 onward so Phase 2b dedicated-user privilege separation drops in without rewriting clients.
-  - Verifies caller identity using kernel `SO_PEERCRED` (`pid`, `uid`, `gid`) plus `/proc/<pid>/fd/{0,1}` TTY checks so interactive Owner-only controls (`claim-head --force-owner`, unlock tokens, disabling locks, global core rule changes) cannot be forged by non-interactive agent shells or MCP clients.
+  - Verifies caller identity with kernel peer credentials plus a real-terminal check, so interactive Owner-only controls (`claim-head --force-owner`, unlock tokens, disabling locks, global core rule changes) cannot be forged by non-interactive agent shells or MCP clients:
+    - **Linux:** `SO_PEERCRED` (`pid`, `uid`, `gid`); `/proc/<pid>/fd/{0,1}` must be terminal devices.
+    - **macOS:** `LOCAL_PEERCRED` (`struct xucred`: `uid`, effective `gid`) and `LOCAL_PEERPID` (`pid`); `ps -o uid=,tty= -p <pid>` must show the same `uid` and a real controlling terminal (`ttys003`, never `??`), and `lsof -a -p <pid> -d 0,1` must show stdin and stdout on terminal devices. A missing tool or any answer that does not parse exactly fails closed.
+    - The uid must be the daemon's own, and the one-time code is bound to that `pid` and `uid`. The write gate's session tracking walks the caller's ancestry from `/proc/<pid>/stat` on Linux and `ps -o ppid=,lstart=,comm=` on macOS.
 - **Hard State Machine & 3-Party Gate:**
   - `QUEUED -> BUILDING -> STAGE_1_VERIFY -> STAGE_2_HEAD -> LANDED` (with the Queue Deck, a task that waits on dependencies starts in `STAGED`)
   - Stage 1 Verifier `agent_id` **must differ from BOTH Builder and Head** by default (waivable only via interactive Owner TTY `waive_stage1_3party` token).
@@ -60,7 +63,14 @@ Works identically across Antigravity (Gemini/Claude), Claude Code, Grok CLI, Cod
   - `pre-commit` blocks direct commits on protected `live`/`ship` branches, enforces hard path locks, Rule 5 deletions, automatic worktree-to-ticket write boundaries, and configured project gates.
   - `pre-receive` blocks unverified pushes to protected branches (requiring signed Stage 1 + Stage 2 PASS in `board.db`), blocks non-fast-forward history rewrites (Rule 12), and blocks branch/file deletions lacking Owner `approve_delete` tokens (Rule 5).
 - **`aw-merge` Guard (`./bin/nyx-aw-merge` / `nyx-board merge-guard`):**
-  - Verifies active Head lease, clean target checkout, `git merge-base --is-ancestor`, signed Stage 1 + Stage 2 ticket & lock clearance, runs configured project gates in an isolated verification worktree, fast-forwards `ship_branch` (optionally syncing live + pushing to remote), marks the task `LANDED`, and refreshes read-only snapshots atomically in the same turn.
+  - Verifies active Head lease, clean target checkout, `git merge-base --is-ancestor`, signed Stage 1 + Stage 2 ticket & lock clearance, runs configured project gates in an isolated verification worktree, advances `ship_branch` (optionally syncing live + pushing to remote), marks the task `LANDED`, and refreshes read-only snapshots atomically in the same turn. Any failure after the branch moves rolls every branch back.
+  - Two landing modes, same checks: `--ff-only` (the default) fast-forwards `ship_branch` to the verified commit; `--no-ff` records one merge commit `Land T-XXXX: <task title>` (`-m` sets your own message) with parents (old ship tip, verified commit) and **exactly the verified tree**, then advances `ship_branch` to it (compare-and-swap `update-ref`, or `--ff-only` in a checked-out ship worktree). The task's landed commit stays the verified one; the live/local/GitHub sync SHAs are the merge commit.
+  - `pre-receive` accepts a merge commit on a protected branch only when it is such a pure land (two parents, the first an ancestor of the second, tree identical to the second) and the second parent has Stage 1 + Stage 2 PASS, so a Head's hand-made `git merge --no-ff` lands too and nothing can ride along inside a merge.
+
+    ```bash
+    nyx-board merge-guard --project my-app --source build/t0042 --agent-id head-1 --dry-run --no-ff
+    nyx-board merge-guard --project my-app --source build/t0042 --agent-id head-1 --no-ff --push
+    ```
 - **Auto-Rendered Read-Only Snapshots (`nyx-board render-snapshots`):**
   - Generates `0444` read-only `MASTER-TODO.md` and `SESSION-BRIEF.md` strictly from `board.db` with 12-hour AM/PM timestamps and redacted unlock token prefixes.
 - **Self-Reconciler Watcher (`nyx-board reconcile` & `--reconcile-interval`):**

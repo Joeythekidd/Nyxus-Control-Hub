@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, panels, theme as T
+from . import __version__, autoproject, panels, theme as T
 from .audio import runtime_dir
 from .board import Board
 from .canvas import Canvas
@@ -60,7 +60,7 @@ class App:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.fps = max(5, min(60, args.fps))
-        self.board = Board(args.project)
+        self.board = Board(args.project, note=getattr(args, "project_note", ""))
         self.vitals = Vitals()
         self.scenes = SceneManager([os.path.join(HERE, "scenes"), USER_SCENES])
         self.ctx = Context()
@@ -447,7 +447,9 @@ class App:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nyxus-board-32", description="Nyxus Control Board v2: mission-control cockpit and wall dashboard.")
-    ap.add_argument("--project", default=os.environ.get("NYXUS_BOARD32_PROJECT", "nyxus-suxyn"))
+    ap.add_argument("--project", default=None,
+                    help="board project (default: NYXUS_BOARD_PROJECT, else the registered project this folder "
+                         "is in, else the board's most active project)")
     ap.add_argument("--fps", type=int, default=int(os.environ.get("NYXUS_BOARD32_FPS", "24")))
     ap.add_argument("--scene", default=os.environ.get("NYXUS_BOARD32_SCENE", ""), help="scene to open on (name or number)")
     ap.add_argument("--cycle", type=float, default=float(os.environ.get("NYXUS_BOARD32_CYCLE", "0")),
@@ -462,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
     if not sys.stdout.isatty():
         print("nyxus-board-32: this is a full-screen board; run it in a terminal.", file=sys.stderr)
         return 2
+    pick = autoproject.resolve(args.project)
+    args.project, args.project_note = pick.project, pick.note
     app = App(args)
     if args.scene.isdigit() and 1 <= int(args.scene) <= len(app.scenes.order):
         app.idx = int(args.scene) - 1

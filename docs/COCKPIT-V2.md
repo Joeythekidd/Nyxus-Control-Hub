@@ -42,7 +42,7 @@ git clone https://github.com/Joeythekidd/Nyxus-Control-Hub
 cd Nyxus-Control-Hub
 ./install.sh                              # ~/.local/share/nyxus-control-hub + ~/.local/bin
 cd /path/to/your/repo && nyx-hub-init     # register the repo on your local board
-nyxus-board-32 --here --project <slug>    # the Cockpit (nyx-hub-init prints the exact line)
+nyxus-board-32 --here                    # the Cockpit: run inside the repo, it opens that project
 ```
 
 Needs Python 3.11+ and git; nothing else is downloaded. What lands where:
@@ -75,9 +75,10 @@ and it does not install the board's git hooks unless you pass `--git-hooks`
 tickets). `--dry-run` registers nothing; running it twice is safe.
 
 Owner-only actions (unlock tokens, lane pause, gate mode) are confirmed with
-a one-time code typed on a real terminal, which the daemon verifies through
-Linux `SO_PEERCRED` and `/proc`. On macOS the board, CLI, MCP server and
-Cockpit run, but those Owner confirmations are not available yet.
+a one-time code typed on a real terminal, on Linux and macOS. The daemon
+verifies it through the kernel's peer credentials (`SO_PEERCRED` on Linux,
+`LOCAL_PEERCRED` + `LOCAL_PEERPID` on macOS) and checks that the caller's
+stdin and stdout are a terminal (`/proc` on Linux, `ps` + `lsof` on macOS).
 
 ## 1. Test-drive it
 
@@ -97,8 +98,13 @@ exactly as it was.
 - Anything that changes the board (a message, releasing a held task, a
   token) goes through the real `nyx-board owner ...` command, and **you**
   type the one-time code the board prints. The cockpit cannot type it.
-- `--project ID` opens on a given board project; `--view ambient` opens on
-  the v1 showcase with the ASCII hero.
+- Which project it opens: `--project ID` if given, else
+  `NYXUS_BOARD_PROJECT`, else the project this folder belongs to (the repo,
+  or the main checkout of a worktree), else the project with an active Head
+  or the latest activity. On an empty board it shows how to register a repo
+  and switches to the first project as soon as one exists.
+  `--which-project` prints the choice and the reason. `--view ambient` opens
+  on the v1 showcase with the ASCII hero.
 
 ## 2. What is on the screen
 
@@ -309,7 +315,7 @@ it yourself to that agent's Claude settings; nothing here edits
 "hooks": {
   "PostToolUse": [
     {"hooks": [{"type": "command",
-                "command": "~/Projects/nyxus-board-32-v2/bin/nyxus-wake hook --project nyxus-suxyn --lane fable"}]}
+                "command": "~/Projects/nyxus-board-32-v2/bin/nyxus-wake hook --project my-app --lane fable"}]}
   ]
 }
 ```

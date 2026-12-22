@@ -57,7 +57,7 @@ import time
 import zlib
 from urllib.parse import parse_qs, urlsplit
 
-from . import actions, agents, notify, usage as U
+from . import actions, agents, autoproject, notify, usage as U
 from .board import Board
 from .projects import config_dir, path_locked, state_dir
 from .textutil import clean
@@ -204,11 +204,11 @@ class Gate:
 class Desk:
     """A cockpit that draws nothing: the same data and the same rules, read by the phone."""
 
-    def __init__(self, project: str):
+    def __init__(self, project: str, note: str = ""):
         from .cockpit import Cockpit
         from .vitals import Vitals
         self.args = argparse.Namespace(project=project, role="", view="mission")
-        self.board = Board(project)
+        self.board = Board(project, note=note)
         self.canvas = None
         self.vitals = Vitals()
         self.lock = threading.RLock()
@@ -1113,7 +1113,9 @@ def status() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nyxus-board-32 --pocket", description="Nyxus Pocket: the board on your phone.")
-    ap.add_argument("--project", default=os.environ.get("NYXUS_BOARD32_PROJECT") or "nyxus-suxyn")
+    ap.add_argument("--project", default=None,
+                    help="board project (default: NYXUS_BOARD_PROJECT, else the registered project this folder "
+                         "is in, else the board's most active project)")
     ap.add_argument("--listen", default=None, help="127.0.0.1:PORT (default from settings, or %s)" % DEFAULT_LISTEN)
     args = ap.parse_args(argv)
     cfg = load_config()
@@ -1126,7 +1128,8 @@ def main(argv: list[str] | None = None) -> int:
     if why:
         print(f"nyxus pocket: {why}", file=sys.stderr)
         return 2
-    desk = Desk(args.project)
+    pick = autoproject.resolve(args.project)
+    desk = Desk(pick.project, note=pick.note)
     try:
         srv = serve(cfg, desk)
     except OSError as e:

@@ -31,8 +31,13 @@ nyxus-board-32 --here
   then prints the write-gate hook block for your agent program, the MCP
   server entry, and the exact commands to start. It edits no settings file
   for you. `--dry-run` registers nothing, and running it twice is safe.
-- **`nyxus-board-32 --here`** opens the Cockpit in your terminal (`Q` quits);
-  `nyx-hub-init` prints the line with `--project <your-repo>` filled in.
+- **`nyxus-board-32 --here`** opens the Cockpit in your terminal (`Q` quits).
+  No `--project` needed: run from inside your repo (or any worktree of it),
+  it opens that repo's project. Elsewhere it opens the project with an active
+  Head, else the most recently active one, and with no projects yet a short
+  how-to-start note. `--project <slug>` or `NYXUS_BOARD_PROJECT` overrides;
+  `nyxus-board-32 --which-project` shows the choice and why. `nyxus-pocket`
+  and `nyxus-wake` pick the same way.
 - Then wire your agents: `nyx-board gate hooks --harness claude-code` (or
   `antigravity`, `codex`, `gemini`, `grok`, `all`) and
   `claude mcp add nyxus-board -- "$(command -v nyx-board-mcp)"`. Every
@@ -64,12 +69,14 @@ nyxus-board-32 --here
    commit. A PASS whose evidence hides stderr (`2>/dev/null`) is refused.
 4. **Stage 2: Head review and land.** The Head re-verifies the diff and the
    live impact and checks ancestry (`git merge-base --is-ancestor`), so a
-   stale branch can never revert newer work. Then it lands the work in one of
-   two ways. `nyx-board merge-guard` re-runs the project's gates and
-   fast-forwards the ship branch. Or the Head records a `--no-ff` "Land T-…"
-   merge commit, as this repo's own history does, and runs `nyx-board land`.
-   Either way the task is marked `LANDED` and the read-only snapshots are
-   refreshed in the same step.
+   stale branch can never revert newer work. Then `nyx-board merge-guard`
+   re-runs the project's gates and lands it: by default it fast-forwards the
+   ship branch (`--ff-only`); with `--no-ff` it records one "Land T-…: title"
+   merge commit whose tree is exactly the verified tree, the convention this
+   repo's own history follows. A Head can also make that merge by hand and run
+   `nyx-board land`; the board's `pre-receive` hook accepts such a merge only
+   when it adds nothing of its own. Either way the task is marked `LANDED` and
+   the read-only snapshots are refreshed in the same step.
 5. **2-strike escalation, and no silent `sudo`.** A first FAIL sends the task
    back through the whole chain. A second locks out that builder and its tier
    and moves the task up the ladder (`fast < mid < flagship`). Agents never
@@ -78,8 +85,11 @@ nyxus-board-32 --here
    Owner to read and run.
 
 Owner-only actions are confirmed with a one-time code typed on a real
-terminal; on Linux the daemon checks this through `SO_PEERCRED` and `/proc`
-(macOS runs everything else today). The engine, its 12 house rules, MCP tools
+terminal, on **Linux and macOS** alike. The daemon asks the kernel who is
+calling (`SO_PEERCRED` on Linux; `LOCAL_PEERCRED` and `LOCAL_PEERPID` on
+macOS) and checks that the caller's stdin and stdout are a real terminal
+(`/proc/<pid>/fd` on Linux; `ps` and `lsof` on macOS), so an agent's piped
+subprocess cannot pass for the Owner on either. The engine, its 12 house rules, MCP tools
 and Queue Deck are documented in **[engine/README.md](engine/README.md)**. The
 Cockpit, Pocket and the install details are in
 **[docs/COCKPIT-V2.md](docs/COCKPIT-V2.md)**.
@@ -165,7 +175,7 @@ kept and marked `Hidden=true`; nothing is deleted). The watcher's log is
 | Opening scene | `--scene` | `NYXUS_BOARD32_SCENE` | `planet` |
 | Auto-rotate scenes | `--cycle SECS` | `NYXUS_BOARD32_CYCLE` | off |
 | Hero frame rate | `--fps` | `NYXUS_BOARD32_FPS` | `24` |
-| Board project | `--project` | `NYXUS_BOARD32_PROJECT` | `nyxus-suxyn` |
+| Board project | `--project` | `NYXUS_BOARD_PROJECT` (`NYX_BOARD_PROJECT`, `NYXUS_BOARD32_PROJECT` also read) | this folder's project, else the most active one |
 | Parked copy's workspace | `--workspace` | `NYXUS_BOARD32_DESK` | `9` (`off` = none) |
 
 At the defaults a 1080p monitor gives a 160 × 39 grid. The layout adapts down

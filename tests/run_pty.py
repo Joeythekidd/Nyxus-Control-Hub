@@ -448,17 +448,19 @@ def run(args, world) -> int:
     env = dict(world.env if world else os.environ, PYTHONPATH=ROOT, TERM="xterm-ghostty")
     if world and "--view" not in args.extra_args:
         args.extra_args += " --view ambient --project alpha"
-    if args.hotswap:
-        # A fresh, empty config home each run, so no scene from an earlier
-        # run is already there when the board starts.
-        os.makedirs(args.hotswap, exist_ok=True)
-        args.hotswap = tempfile.mkdtemp(prefix="run-", dir=args.hotswap)
-        env["XDG_CONFIG_HOME"] = args.hotswap
     lib: dict = {}
     if args.library:
         os.makedirs(args.library, exist_ok=True)
         lib = library_fixture(tempfile.mkdtemp(prefix="run-", dir=args.library))
         env.update(lib["env"])
+    if args.hotswap:
+        # A fresh, empty config home each run, so no scene from an earlier
+        # run is already there when the board starts. Set after the Library
+        # fixture, which brings an XDG_CONFIG_HOME of its own: the board must
+        # watch the very scenes folder this test writes into (PRP-0133).
+        os.makedirs(args.hotswap, exist_ok=True)
+        args.hotswap = tempfile.mkdtemp(prefix="run-", dir=args.hotswap)
+        env["XDG_CONFIG_HOME"] = args.hotswap
     module = "nyxus_board32"
     if args.library_only:
         module = "nyxus_board32.library"
@@ -566,7 +568,9 @@ def run(args, world) -> int:
 
     swap: dict[str, bool] = {}
     if args.hotswap:
-        d = os.path.join(args.hotswap, "nyxus-board-32", "scenes")
+        d = os.path.join(env["XDG_CONFIG_HOME"], "nyxus-board-32", "scenes")
+        swap["scenes folder is the one the board watches"] = os.path.realpath(d).startswith(
+            os.path.realpath(args.hotswap) + os.sep)
         os.makedirs(d, exist_ok=True)
         rain = os.path.join(d, "rain.py")
 

@@ -13,6 +13,7 @@ this for a real Owner; see nyxus_board32/actions.py.)
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pty
@@ -21,6 +22,7 @@ import select
 import shutil
 import subprocess
 import tempfile
+import termios
 import time
 
 _BUNDLED_CLI = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine", "bin", "nyx-board")
@@ -31,6 +33,13 @@ CLI = (os.environ.get("NYXUS_TEST_BOARD_CLI")
        or shutil.which("nyx-board") or "")
 LIVE_HOME = os.path.realpath(os.path.expanduser("~/.nyxus/control"))
 
+
+
+def _take_controlling_tty() -> None:
+    """In the child, after setsid: the pty on fd 0 becomes its controlling terminal,
+    as a terminal window's is. The macOS Owner check asks `ps` for it (Linux reads
+    /proc/<pid>/fd), so a test pty must be a real controlling terminal on both."""
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 class FakeBoard:
     def __init__(self, cli: str | None = None):
@@ -61,7 +70,7 @@ class FakeBoard:
         """Run an Owner command on a pty and answer the board's challenge."""
         master, slave = pty.openpty()
         proc = subprocess.Popen([self.cli_path, "--json", *args], env=self.env, stdin=slave, stdout=slave, stderr=slave,
-                                close_fds=True, start_new_session=True)
+                                close_fds=True, start_new_session=True, preexec_fn=_take_controlling_tty)
         os.close(slave)
         out, answered, end = "", False, time.monotonic() + 20
         try:

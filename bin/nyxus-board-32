@@ -4,12 +4,186 @@
 #   nyxus-board-32            pin it, detached, onto HDMI-A-1 (94% cover)
 #   nyxus-board-32 --here     run it in this terminal
 #   nyxus-board-32 --stop     take the pinned board down
+#   nyxus-board-32 --sharp    pin it with the settings for a 32-inch 1080p TV
 #   nyxus-board-32 --help     everything else
 #
 # Standalone and read-only. It reads the live board through
 # `nyx-board --json` and never writes to it or to any Nyxus repo.
 set -euo pipefail
-ROOT="$(cd "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
+SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname -- "$SELF")/.." && pwd)"
 export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONDONTWRITEBYTECODE=1
-exec python3 -P -m nyxus_board32.launcher "$@"
+# The Python below the exec line is this script's second half: it settles the
+# display profile, then hands over to nyxus_board32.launcher. (The watcher is
+# recognised by "nyxus_board32" in its command line, so keep that word here.)
+exec python3 -P -c 'import sys
+path = sys.argv.pop(1)
+src = open(path, encoding="utf-8").read()
+head, _, body = src.partition("<<\x27NYXUS_BOARD32_PY\x27\n")
+body = body.partition("\nNYXUS_BOARD32_PY\n")[0]
+exec(compile("\n" * (head.count("\n") + 1) + body, path, "exec"), {"__name__": "nyxus_board32_display"})' "$SELF" "$@"
+
+: <<'NYXUS_BOARD32_PY'
+"""Display profiles: sharp text on whatever monitor the board lands on.
+
+launcher.py decides where a board goes and starts Ghostty there. This wraps
+the two functions it does that with, so each window gets the font size and
+Ghostty settings of its monitor (nyxus_board32.theme has the numbers, and
+docs/DISPLAY-SHARPNESS.md the reasons).
+"""
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+from nyxus_board32 import launcher, theme
+
+HELP = """
+Sharpness (see docs/DISPLAY-SHARPNESS.md):
+    --dpi-profile P  auto (default), tv32, laptop or 4k: font size, stroke
+                     weight, line thickness and contrast for that kind of
+                     screen. auto goes by the monitor the board opens on:
+                     eDP-* is laptop, 3840x2160 and up is 4k, any other
+                     external monitor is tv32 (env NYXUS_BOARD32_DPI_PROFILE)
+    --sharp          the same as --dpi-profile tv32
+    --font PT        still wins over the profile's font size
+    With --here only the contrast changes; the terminal's font is its own.
+    NYXUS_BOARD_CONTRAST=crisp|standard overrides the profile's contrast.
+"""
+
+
+def take_profile(argv: list) -> tuple:
+    """Remove our options from argv. Returns (profile or "auto", was it asked for?)."""
+    asked, sharp, rest = None, False, []
+    it = iter(argv)
+    for a in it:
+        if a == "--sharp":
+            sharp = True
+        elif a == "--dpi-profile":
+            asked = next(it, None)
+            if asked is None:
+                launcher.die("--dpi-profile needs a value", 2)
+        elif a.startswith("--dpi-profile="):
+            asked = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+    argv[:] = rest
+    name = asked if asked is not None else "tv32" if sharp else None
+    value = (name or os.environ.get(theme.DPI_PROFILE_ENV) or "auto").strip().lower()
+    if value not in ("auto", *theme.PROFILES):
+        launcher.die(f"unknown display profile {value!r} (auto, {', '.join(theme.PROFILES)})", 2)
+    return value, name is not None
+
+
+def checked(options: dict, path: str) -> dict:
+    """Write options to a Ghostty config file, minus any this Ghostty refuses.
+
+    A file, because a config the user's own config includes is read after the
+    command line and would win over plain flags; a --config-file is read last.
+    """
+    keep = dict(options)
+    for _ in range(2):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(f"{k} = {v}\n" for k, v in keep.items())
+        os.replace(tmp, path)
+        p = subprocess.run(["ghostty", "+validate-config", f"--config-file={path}"],
+                           capture_output=True, text=True, timeout=10)
+        if p.returncode == 0:
+            return keep
+        keys = list(keep)
+        bad = {keys[int(n) - 1] for n in re.findall(re.escape(path) + r":(\d+):", p.stdout + p.stderr)
+               if 0 < int(n) <= len(keys)}
+        if not bad:
+            break
+        print(f"nyxus-board-32: this Ghostty does not take {', '.join(sorted(bad))}; left out", file=sys.stderr)
+        keep = {k: v for k, v in keep.items() if k not in bad}
+    raise ValueError((p.stdout + p.stderr).strip() or f"ghostty +validate-config: exit {p.returncode}")
+
+
+def install(asked: str, font_given: bool) -> None:
+    """Teach the launcher about display profiles."""
+    open_placed, ghostty_cmd, say = launcher.open_placed, launcher.ghostty_cmd, launcher.say
+    plan: dict = {}
+
+    def placed(app_id, workspace, mon, geo, font, passthrough):
+        profile = theme.pick_profile(mon) if asked == "auto" else asked
+        scale = float(mon.get("scale") or 1)
+        if not font_given:
+            lines = launcher.geometry(mon, 1.0)[-1]
+            font = theme.profile_font(profile, geo[0], geo[1], lines, scale)
+        plan.update(profile=profile, font=font, scale=scale,
+                    contrast=os.environ.get(theme.CONTRAST_ENV) or theme.profile_contrast(profile))
+        if abs(scale - round(scale)) > 0.01:
+            say(f"{mon.get('name')} runs at scale {scale:g}; a fractional scale softens every window on it "
+                "(docs/DISPLAY-SHARPNESS.md)")
+        return open_placed(app_id, workspace, mon, geo, font, passthrough)
+
+    def command(app_id, font, passthrough):
+        cmd = ghostty_cmd(app_id, font, passthrough)
+        flags, sep, program = cmd.partition(" -e ")
+        if not plan or not sep:
+            return cmd
+        # The launcher's own look goes into the file too, or an included
+        # user config overrides that as well.
+        base = dict(a[2:].split("=", 1) for a in flags.split() if a.startswith("--") and "=" in a)
+        extra = theme.ghostty_options(plan["profile"], font, plan["scale"])
+        own = {k: v for k, v in base.items() if k not in ("class", "title")}
+        path = os.path.join(launcher.runtime_dir(), f"ghostty-{app_id.rsplit('.', 1)[-1]}.conf")
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            good = checked({**own, **extra}, path)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"nyxus-board-32: display profile not applied, plain window instead: {e}", file=sys.stderr)
+        else:
+            flags = " ".join([flags, *(f"--{k}={shlex.quote(v)}" for k, v in good.items() if base.get(k) != v),
+                              f"--config-file={shlex.quote(path)}"])
+        mode = "crisp" if plan["contrast"].strip().lower() == "crisp" else "standard"
+        return f"{flags} -e env {theme.CONTRAST_ENV}={mode} {program}"
+
+    def told(msg):
+        if plan:   # the launcher reports the size it would have used
+            msg = re.sub(r"\bfont [\d.]+$", f"font {plan['font']:g}, display profile {plan['profile']}", msg)
+        say(msg)
+
+    launcher.open_placed, launcher.ghostty_cmd, launcher.say = placed, command, told
+
+
+def here_profile(asked: str) -> str:
+    """For a board in an existing terminal: the profile of the focused monitor."""
+    if asked != "auto":
+        return asked
+    try:
+        mons = launcher.hypr_json("monitors")
+        return theme.pick_profile(next(m for m in mons if m.get("focused")))
+    except (OSError, RuntimeError, ValueError, StopIteration, subprocess.SubprocessError):
+        return "laptop"
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    asked, explicit = take_profile(argv)
+    if "-h" in argv or "--help" in argv:
+        launcher.main(argv)
+        print(HELP.rstrip())
+        return 0
+    if explicit:
+        os.environ[theme.DPI_PROFILE_ENV] = asked   # --watch starts its boards as child processes
+        if "--autostart" in argv:
+            print(f"nyxus-board-32: autostart picks the profile by monitor; to fix one, set "
+                  f"{theme.DPI_PROFILE_ENV}={asked} in the session's environment", file=sys.stderr)
+    if ("--here" in argv or "--library" in argv) and not os.environ.get(theme.CONTRAST_ENV) \
+            and (explicit or os.environ.get(theme.DPI_PROFILE_ENV)):
+        # Before the panels are imported: they copy some of the palette.
+        mode = theme.profile_contrast(here_profile(asked))
+        os.environ[theme.CONTRAST_ENV] = mode
+        theme.set_contrast(mode)
+    font_given = bool(os.environ.get("NYXUS_BOARD32_FONT")) or any(a.split("=", 1)[0] == "--font" for a in argv)
+    install(asked, font_given)
+    return launcher.main(argv)
+
+
+sys.exit(main())
+NYXUS_BOARD32_PY

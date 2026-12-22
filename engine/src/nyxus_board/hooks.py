@@ -454,6 +454,56 @@ def run_pre_commit_hook(
     }
 
 
+MERGE_MODES = ("ff-only", "no-ff")
+
+
+def land_merge_source(cwd: Path, sha: str) -> str | None:
+    """If `sha` is a pure "Land T-…" merge commit, the verified commit it lands; else None.
+
+    Pure means: exactly two parents (P1 = the ship tip it was made on, P2 = the
+    verified commit), P1 is an ancestor of P2, and the merge's tree is P2's tree
+    byte for byte. Such a commit adds nothing of its own: landing it is the same
+    content and the same ancestry as fast-forwarding to P2, so it is authorized
+    exactly when P2 is. Anything else (an extra parent, a conflict resolution,
+    an edit folded into the merge, a P2 that does not contain P1) returns None
+    and is judged as an ordinary commit.
+    """
+    parents = _run_git(cwd, ["rev-list", "--parents", "-n", "1", sha])
+    if parents.returncode != 0:
+        return None
+    ids = parents.stdout.split()
+    if len(ids) != 3:
+        return None
+    _, p1, p2 = ids
+    if _run_git(cwd, ["merge-base", "--is-ancestor", p1, p2]).returncode != 0:
+        return None
+    trees = _run_git(cwd, ["rev-parse", f"{sha}^{{tree}}", f"{p2}^{{tree}}"])
+    if trees.returncode != 0:
+        return None
+    t_merge, t_p2 = (trees.stdout.split() + ["", ""])[:2]
+    return p2 if t_merge and t_merge == t_p2 else None
+
+
+def _make_land_merge(repo_dir: Path, target_sha: str, source_sha: str, message: str) -> str:
+    """Build the --no-ff "Land" merge commit: parents (ship tip, verified commit), tree = the verified tree.
+
+    Made with `git commit-tree` so it never touches a working tree or index and
+    can never pick up anything but the verified content.
+    """
+    tree = _run_git(repo_dir, ["rev-parse", "--verify", f"{source_sha}^{{tree}}"])
+    if tree.returncode != 0:
+        raise ValidationError(f"Cannot read the tree of {source_sha[:12]}: {tree.stderr.strip()}")
+    made = _run_git(
+        repo_dir, ["commit-tree", tree.stdout.strip(), "-p", target_sha, "-p", source_sha, "-m", message]
+    )
+    if made.returncode != 0:
+        raise GateViolationError(f"Could not create the --no-ff merge commit: {made.stderr.strip()}")
+    merge_sha = made.stdout.strip()
+    if land_merge_source(repo_dir, merge_sha) != source_sha:      # belt and braces
+        raise GateViolationError(f"--no-ff merge commit {merge_sha[:12]} is not a pure land of {source_sha[:12]}.")
+    return merge_sha
+
+
 def run_pre_receive_hook(
     *,
     repo_path: str | Path | None = None,
@@ -535,11 +585,17 @@ def run_pre_receive_hook(
                         f"({old_sha[:12]} is not an ancestor of {new_sha[:12]}). Rule 12 forbids history rewrites."
                     )
 
+            # A pure --no-ff "Land" merge carries the verified commit as its second
+            # parent and adds nothing of its own: authorize it through that commit.
+            verified_sha = new_sha
+            landed_via = land_merge_source(cwd, new_sha)
+            if landed_via is not None:
+                verified_sha = landed_via
             auth = client.call(
                 "verify_commit_authorization",
                 {
                     "project_id": project_id,
-                    "commit_sha": new_sha,
+                    "commit_sha": verified_sha,
                     "touched_paths": touched_paths,
                     "deleted_paths": deleted_paths,
                     "unlock_tokens": unlock_tokens or None,
@@ -555,6 +611,7 @@ def run_pre_receive_hook(
                 {
                     "ref": ref_name,
                     "commit_sha": new_sha,
+                    **({"land_merge_of": landed_via} if landed_via else {}),
                     "protected": True,
                     "task_id": auth["task_id"],
                     "stage1_verification_id": auth["stage1_verification_id"],
@@ -739,6 +796,24 @@ def _sync_live_subdir_repo(
     return new_sha, prev_live_sha
 
 
+def _ship_strategy(merge_mode: str, checked_out: bool) -> str:
+    move = "ff-merge" if checked_out else "update-ref"
+    return move if merge_mode == "ff-only" else f"no-ff-commit+{move}"
+
+
+def _land_message(client: ControlPlaneClient, task_id: str, message: str | None) -> str:
+    """The --no-ff merge message: the one given, else the house convention "Land T-0001: <task title>"."""
+    if message and message.strip():
+        return message.strip()
+    title = ""
+    try:
+        task = client.call("get_task", {"task_id": task_id})
+        title = " ".join(str((task or {}).get("title") or "").split())
+    except Exception:  # the title is cosmetic; the merge never fails for want of it
+        title = ""
+    return f"Land {task_id}: {title}" if title else f"Land {task_id}"
+
+
 def run_aw_merge(
     *,
     project_id: str,
@@ -750,8 +825,19 @@ def run_aw_merge(
     sync_live: bool = True,
     dry_run: bool = False,
     unlock_tokens: list[str] | None = None,
+    merge_mode: str = "ff-only",
+    merge_message: str | None = None,
 ) -> dict[str, Any]:
-    """Unbypassable merge guard enforcing Head lease, ancestry, Stage 1+2 verification, locks, gates, and rollback."""
+    """Unbypassable merge guard enforcing Head lease, ancestry, Stage 1+2 verification, locks, gates, and rollback.
+
+    merge_mode "ff-only" (the default) fast-forwards ship_branch to the verified
+    commit. "no-ff" records a "Land T-…: <title>" merge commit on ship_branch
+    instead (parents: the old ship tip and the verified commit; tree: exactly
+    the verified tree), for projects whose history keeps one merge per landed
+    task. Every check before the branch moves is identical in both modes.
+    """
+    if merge_mode not in MERGE_MODES:
+        raise ValidationError(f"merge_mode must be one of {', '.join(MERGE_MODES)}; got {merge_mode!r}.")
     # 1. Verify active Head lease (and renew heartbeat)
     client.call("heartbeat_head", {"project_id": project_id, "agent_id": head_agent_id})
     proj = client.call("get_project", {"project_id": project_id})
@@ -811,6 +897,11 @@ def run_aw_merge(
         raise GateViolationError(
             f"aw-merge refused (Rule 12 ancestry check): {ship_branch} ({target_sha[:12]}) is NOT an "
             f"ancestor of {source_ref} ({source_sha[:12]}). Rebase onto {ship_branch} and re-verify Stage 1 + Stage 2."
+        )
+    if merge_mode == "no-ff" and target_sha == source_sha:
+        raise GateViolationError(
+            f"aw-merge --no-ff refused: {source_ref} ({source_sha[:12]}) is already the tip of {ship_branch}; "
+            "there is nothing to record a merge for."
         )
 
     # 4. Extract exact diff between target_sha..source_sha
@@ -886,7 +977,9 @@ def run_aw_merge(
             "source_sha": source_sha,
             "target_branch": ship_branch,
             "target_sha": target_sha,
-            "ship_update_strategy": "ff-merge" if ship_worktree else "update-ref",
+            "merge_mode": merge_mode,
+            "ship_update_strategy": _ship_strategy(merge_mode, ship_worktree is not None),
+            "merge_message": _land_message(client, verified_task_id, merge_message) if merge_mode == "no-ff" else None,
             "touched_paths": touched_paths,
             "deleted_paths": deleted_paths,
             "stage1_verification_id": auth["stage1_verification_id"],
@@ -894,14 +987,23 @@ def run_aw_merge(
             "gate_results": gate_results,
         }
 
-    # 7. Atomically advance ship_branch (via ff-merge if checked out, else atomic compare-and-swap update-ref)
+    # 7. Atomically advance ship_branch (via ff-merge if checked out, else atomic compare-and-swap update-ref).
+    #    --no-ff: first record the "Land" merge commit (tree = the verified tree), then advance to it
+    #    the same way, so a checked-out ship worktree stays in step and a racing writer still loses the CAS.
+    merge_commit_sha: str | None = None
+    new_tip = source_sha
+    if merge_mode == "no-ff":
+        merge_commit_sha = _make_land_merge(
+            repo_dir, target_sha, source_sha, _land_message(client, verified_task_id, merge_message)
+        )
+        new_tip = merge_commit_sha
     if ship_worktree is not None:
-        ff_proc = _run_git(ship_worktree, ["merge", "--ff-only", source_sha])
+        ff_proc = _run_git(ship_worktree, ["merge", "--ff-only", new_tip])
         if ff_proc.returncode != 0:
             raise GateViolationError(f"git merge --ff-only failed in {ship_worktree}: {ff_proc.stderr.strip()}")
     else:
         upd_proc = _run_git(
-            repo_dir, ["update-ref", f"refs/heads/{ship_branch}", source_sha, target_sha]
+            repo_dir, ["update-ref", f"refs/heads/{ship_branch}", new_tip, target_sha]
         )
         if upd_proc.returncode != 0:
             raise GateViolationError(
@@ -917,7 +1019,7 @@ def run_aw_merge(
         if ship_worktree is not None:
             _run_git(ship_worktree, ["reset", "--hard", target_sha])
         else:
-            _run_git(repo_dir, ["update-ref", f"refs/heads/{ship_branch}", target_sha, source_sha])
+            _run_git(repo_dir, ["update-ref", f"refs/heads/{ship_branch}", target_sha, new_tip])
         # Roll back same-repo live_branch if updated
         if prev_live_branch_sha is not None:
             if live_branch_wt is not None:
@@ -928,8 +1030,8 @@ def run_aw_merge(
         if live_dir is not None and prev_live_repo_sha is not None:
             _run_git(live_dir, ["reset", "--hard", prev_live_repo_sha])
 
-    sync_local_sha = source_sha
-    sync_live_sha: str | None = source_sha if (live_dir is None and live_branch == ship_branch) else None
+    sync_local_sha = new_tip
+    sync_live_sha: str | None = new_tip if (live_dir is None and live_branch == ship_branch) else None
     sync_github_sha: str | None = None
 
     try:
@@ -960,7 +1062,7 @@ def run_aw_merge(
                             f"sync_live merge --ff-only failed in {live_dir}: {ff_live.stderr.strip()}"
                         )
                     prev_live_repo_sha = prev_head
-                    sync_live_sha = source_sha
+                    sync_live_sha = new_tip
             elif live_branch != ship_branch:
                 lb_proc = _run_git(repo_dir, ["rev-parse", "--verify", f"refs/heads/{live_branch}"])
                 if lb_proc.returncode != 0:
@@ -968,11 +1070,11 @@ def run_aw_merge(
                         f"sync_live failed: live_branch {live_branch!r} not found in {repo_dir}."
                     )
                 lb_old = lb_proc.stdout.strip()
-                anc_lb = _run_git(repo_dir, ["merge-base", "--is-ancestor", lb_old, source_sha])
+                anc_lb = _run_git(repo_dir, ["merge-base", "--is-ancestor", lb_old, new_tip])
                 if anc_lb.returncode != 0:
                     raise GateViolationError(
                         f"sync_live refused: live_branch {live_branch!r} ({lb_old[:12]}) is not an "
-                        f"ancestor of {source_sha[:12]}."
+                        f"ancestor of {new_tip[:12]}."
                     )
                 live_branch_wt = _find_checked_out_branch_worktree(repo_dir, live_branch)
                 if live_branch_wt is not None:
@@ -981,21 +1083,21 @@ def run_aw_merge(
                         raise GateViolationError(
                             f"sync_live refused: live_branch worktree {live_branch_wt} has uncommitted changes."
                         )
-                    lb_ff = _run_git(live_branch_wt, ["merge", "--ff-only", source_sha])
+                    lb_ff = _run_git(live_branch_wt, ["merge", "--ff-only", new_tip])
                     if lb_ff.returncode != 0:
                         raise GateViolationError(
                             f"sync_live merge --ff-only failed on {live_branch!r}: {lb_ff.stderr.strip()}"
                         )
                 else:
                     upd_lb = _run_git(
-                        repo_dir, ["update-ref", f"refs/heads/{live_branch}", source_sha, lb_old]
+                        repo_dir, ["update-ref", f"refs/heads/{live_branch}", new_tip, lb_old]
                     )
                     if upd_lb.returncode != 0:
                         raise GateViolationError(
                             f"sync_live update-ref failed on {live_branch!r}: {upd_lb.stderr.strip()}"
                         )
                 prev_live_branch_sha = lb_old
-                sync_live_sha = source_sha
+                sync_live_sha = new_tip
 
         # 9. Optional push to remote (will also pass remote pre-receive hook!)
         if push:
@@ -1014,7 +1116,7 @@ def run_aw_merge(
                     f"git push {remote_name} {ship_branch}:{remote_branch} failed "
                     f"(rolled back {ship_branch} to {target_sha[:12]}): {push_proc.stderr.strip()}"
                 )
-            sync_github_sha = source_sha
+            sync_github_sha = new_tip
 
         # 10. Mark task LANDED atomically in board.db in the same turn (Rule 12)
         landed_task = client.call(
@@ -1045,8 +1147,10 @@ def run_aw_merge(
         "landed": True,
         "project_id": project_id,
         "task": landed_task,
-        "ship_update_strategy": "ff-merge" if ship_worktree else "update-ref",
+        "merge_mode": merge_mode,
+        "ship_update_strategy": _ship_strategy(merge_mode, ship_worktree is not None),
         "landed_commit_sha": source_sha,
+        "merge_commit_sha": merge_commit_sha,
         "sync_live_sha": sync_live_sha,
         "sync_local_sha": sync_local_sha,
         "sync_github_sha": sync_github_sha,

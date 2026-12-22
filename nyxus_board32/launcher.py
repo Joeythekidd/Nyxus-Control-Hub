@@ -24,6 +24,8 @@
     nyxus-board-32 --notify      the alert watcher on its own: tells the Owner
                                  when the board needs them, wakes waiting agents
                                  (--watch and every open board already run it)
+    nyxus-board-32 --which-project   which board project the board would open
+                                 from this folder, and why (see Project below)
     nyxus-board-32 --usage       local token usage as text (same as the U drawer)
     nyxus-board-32 --pocket-setup   choose the PIN and what the phone app may do
     nyxus-board-32 --pocket      Nyxus Pocket, the phone companion, on 127.0.0.1
@@ -57,6 +59,13 @@ Options passed on to the board (any mode):
     --fps N          hero frame rate (24)     --project ID   board project
     --view mission|ambient   the clickable cockpit (default) or the showcase
                              with the ASCII hero; V switches on the board
+
+Project (no --project needed):
+    --project ID, else $NYXUS_BOARD_PROJECT, else the registered project the
+    current folder (or its git repo, or a worktree's main checkout) belongs
+    to, else the board's project with an active Head or the latest activity.
+    With no projects registered yet the board opens on a short how-to-start
+    note. Pinning or parking from inside a repo keeps that repo's project.
 """
 
 from __future__ import annotations
@@ -627,6 +636,8 @@ def main(argv: list[str] | None = None) -> int:
     if take_flag("--here"):
         from .app import main as app_main
         return app_main(argv)
+    if take_flag("--which-project"):
+        return which_project(take_value("--project"))
     if "--stop" in argv:
         i = argv.index("--stop")
         which = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("-") else "pinned"
@@ -691,11 +702,30 @@ def main(argv: list[str] | None = None) -> int:
         i += 1 if "=" in argv[i] else 2
     if want_watch:
         return watch(monitor, desk_ws, argv)
-    if want_show:
+    if want_show:          # the hotkey path: no board query here, it must be instant
         return show(desk_ws, font, argv, library=show_library)
+    # The pinned and parked copies start in the compositor's folder, not
+    # this one: if this folder is a registered project, say so up front.
+    argv = with_here_project(argv)
     if want_desk:
         return desk(desk_ws, font, argv)
     return pin(monitor, cover, font, if_present, argv)
+
+
+def which_project(explicit: str | None) -> int:
+    from .autoproject import resolve
+    pick = resolve(explicit)
+    print(json.dumps({"project": pick.project, "how": pick.how, "detail": pick.detail, "note": pick.note}))
+    return 0 if pick.project else 1
+
+
+def with_here_project(argv: list[str]) -> list[str]:
+    """argv, plus --project <id> when this folder belongs to a registered project."""
+    if any(a.split("=", 1)[0] == "--project" for a in argv):
+        return argv
+    from .autoproject import resolve
+    pick = resolve(None)
+    return argv + ["--project", pick.project] if pick.how in ("cwd", "env") else argv
 
 
 def board_only_flags(argv: list[str]) -> bool:

@@ -143,15 +143,30 @@ def mcp_snippet(server: str) -> dict:
     return {"mcpServers": {"nyxus-board": {"command": server, "args": []}}}
 
 
-def launch_commands(slug: str, cli: str) -> list[tuple[str, str]]:
+def in_repo(repo: Path, cwd: str | None = None) -> bool:
+    """Is the current folder inside this repo (or a worktree of it)? Then the Cockpit
+    and Pocket find the project on their own and need no --project."""
+    try:
+        here, _ = resolve_repo(cwd or os.getcwd())
+    except InitError:
+        return False
+    return here == repo
+
+
+def launch_commands(slug: str, cli: str, repo: Path | None = None) -> list[tuple[str, str]]:
     cockpit = command_word("nyxus-board-32", ROOT / "bin" / "nyxus-board-32")
     # nyxus-pocket is the installer's wrapper for `nyxus-board-32 --pocket`.
     pocket = "nyxus-pocket" if shutil.which("nyxus-pocket") else f"{cockpit} --pocket"
     nb = command_word("nyx-board", Path(cli))
+    # Run from inside the repo, the Cockpit and Pocket pick this project by
+    # themselves (nyxus-board-32 --which-project shows the choice). From
+    # anywhere else, name it.
+    pick = "" if repo is not None and in_repo(repo) else f" --project {slug}"
+    where = "run it from this repo, or add --project " + slug + " anywhere else" if not pick else "from any folder"
     return [
-        ("Cockpit: the 32-inch board in this terminal (Q quits)", f"{cockpit} --here --project {slug}"),
+        (f"Cockpit: the 32-inch board in this terminal (Q quits; {where})", f"{cockpit} --here{pick}"),
         ("Pocket: the phone companion on 127.0.0.1 (set a PIN once: nyxus-board-32 --pocket-setup)",
-         f"{pocket} --project {slug}"),
+         f"{pocket}{pick}".strip()),
         ("Boot brief: what every agent session starts from", f"{nb} boot --project {slug}"),
     ]
 
@@ -290,7 +305,7 @@ def run(args: argparse.Namespace) -> dict:
     }
     result["gate_hooks"] = gate_snippets(cli, args.harness)
     result["mcp"] = mcp_snippet(mcp_server())
-    result["launch"] = launch_commands(proj["id"], cli)
+    result["launch"] = launch_commands(proj["id"], cli, repo)
     return result
 
 

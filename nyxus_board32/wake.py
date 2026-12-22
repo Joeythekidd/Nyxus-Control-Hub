@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nyxus-wake", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("wait")
-    w.add_argument("--project", default="nyxus-suxyn")
+    w.add_argument("--project", default=None, help="default: the project autoproject picks (see --help of nyxus-board-32)")
     w.add_argument("--lane", required=True)
     w.add_argument("--me", default="")
     w.add_argument("--interval", type=float, default=5.0)
@@ -190,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--since", type=int)
     for name in ("inbox", "hook"):
         s = sub.add_parser(name)
-        s.add_argument("--project", default="" if name == "hook" else "nyxus-suxyn")
+        s.add_argument("--project", default="" if name == "hook" else None)
         s.add_argument("--me", default="")
         s.add_argument("--lane", default="")
         s.add_argument("--since", type=int)
@@ -201,6 +201,15 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--title", required=True)
     e.add_argument("--body", default="")
     args = ap.parse_args(argv)
+    if args.cmd in ("wait", "inbox"):
+        # The hook stays opt-in (it runs on every tool call); wait and inbox
+        # pick the same project the Cockpit would.
+        from .autoproject import resolve
+        pick = resolve(args.project)
+        if not pick.project:
+            print(f"nyxus-wake: no project: {pick.note} (or pass --project)", file=sys.stderr)
+            return 2
+        args.project = pick.project
     return {"wait": wait, "inbox": inbox, "hook": hook, "emit": emit}[args.cmd](args)
 
 

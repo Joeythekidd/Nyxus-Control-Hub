@@ -206,15 +206,28 @@ class DropInInstallFlow(unittest.TestCase):
         self.assertEqual(out["mcp"]["mcpServers"]["nyxus-board"]["command"],
                          str(sb.share / "engine" / "bin" / "nyx-board-mcp"))
         launch = [x["command"] for x in out["launch"]]
-        self.assertEqual(launch, ["nyxus-board-32 --here --project demo-app", "nyxus-pocket --project demo-app",
-                                  "nyx-board boot --project demo-app"])
+        # Run inside the repo: the Cockpit and Pocket find the project by themselves (PRP-0130).
+        self.assertEqual(launch, ["nyxus-board-32 --here", "nyxus-pocket", "nyx-board boot --project demo-app"])
 
         text_report = sb.run(sb.bin / "nyx-hub-init", cwd=repo)
         _ok(self, text_report, "nyx-hub-init (text, second run)")
         self.assertIn("already registered", text_report.stdout)
-        self.assertIn("nyxus-board-32 --here --project demo-app", text_report.stdout)
+        self.assertRegex(text_report.stdout, r"(?m)^   nyxus-board-32 --here$")
         again = json.loads(sb.run(sb.bin / "nyx-hub-init", "--json", cwd=repo).stdout)
         self.assertEqual(again["status"], "already-registered")
+        # From another folder, the printed commands name the project.
+        away = json.loads(sb.run(sb.bin / "nyx-hub-init", "--json", "--repo", repo, cwd=sb.tmp).stdout)
+        self.assertEqual([x["command"] for x in away["launch"]][:2],
+                         ["nyxus-board-32 --here --project demo-app", "nyxus-pocket --project demo-app"])
+
+        # What `nyxus-board-32 --here` will open, with no --project: this repo from inside it
+        # (also from a subfolder), and the only registered project from anywhere else.
+        (repo / "src").mkdir()
+        for cwd, how in ((repo, "cwd"), (repo / "src", "cwd"), (sb.tmp, "recent")):
+            which = sb.run(sb.bin / "nyxus-board-32", "--which-project", cwd=cwd)
+            _ok(self, which, f"nyxus-board-32 --which-project in {cwd}")
+            self.assertEqual(json.loads(which.stdout)["project"], "demo-app")
+            self.assertEqual(json.loads(which.stdout)["how"], how)
 
         boot = sb.run(sb.bin / "nyx-board", "boot", "--project", "demo-app")
         _ok(self, boot, "nyx-board boot")

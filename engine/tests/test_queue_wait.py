@@ -7,6 +7,7 @@ blocked, then fires the event and measures how long the waiter takes to come bac
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pty
@@ -15,6 +16,7 @@ import select
 import stat
 import subprocess
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -37,6 +39,13 @@ MID = "claude-3-7-sonnet"
 VERIFIER_MODEL = "grok-3"
 INSTANT = 2.0  # seconds: the contract's ceiling for "returns immediately"
 
+
+
+def _take_controlling_tty() -> None:
+    """In the child, after setsid: the pty on fd 0 becomes its controlling terminal,
+    as a terminal window's is. The macOS Owner check asks `ps` for it (Linux reads
+    /proc/<pid>/fd), so a test pty must be a real controlling terminal on both."""
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 class QueueWaitBase(unittest.TestCase):
     def setUp(self) -> None:
@@ -161,11 +170,12 @@ class QueueWaitBase(unittest.TestCase):
         return json.loads(out), elapsed
 
     def _run_in_pty(self, *args: str, wrong_code: bool = False) -> tuple[int, str]:
-        """Run nyx-board on a genuine /dev/pts PTY and answer the daemon's Owner challenge."""
+        """Run nyx-board on a genuine PTY (its controlling terminal) and answer the daemon's Owner challenge."""
         master_fd, slave_fd = pty.openpty()
         try:
             proc = subprocess.Popen([CLI_BIN, *args], env=self.env, stdin=slave_fd, stdout=slave_fd,
-                                    stderr=slave_fd, close_fds=True)
+                                    stderr=slave_fd, close_fds=True, start_new_session=True,
+                                    preexec_fn=_take_controlling_tty)
             os.close(slave_fd)
             slave_fd = -1
             chunks: list[bytes] = []
