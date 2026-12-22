@@ -53,7 +53,11 @@ class BoardError(Exception):
 
 
 def cli_path() -> str | None:
-    return os.environ.get("NYXUS_BOARD32_CLI") or shutil.which("nyx-board")
+    """The board's command: the one named, else the one on PATH, else the one that came with this hub
+    (a fresh clone, or a service whose PATH does not have ~/.local/bin)."""
+    named = os.environ.get("NYXUS_BOARD32_CLI") or shutil.which("nyx-board")
+    bundled = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "engine", "bin", "nyx-board")
+    return named or (bundled if os.access(bundled, os.X_OK) else None)
 
 
 def db_files() -> list[str]:

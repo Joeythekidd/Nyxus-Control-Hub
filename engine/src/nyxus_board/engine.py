@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import secrets
+import shlex
 import sqlite3
 import threading
 import time
@@ -68,6 +69,39 @@ _VALID_UNLOCK_ACTIONS = frozenset(
         "approve_system",
     }
 )
+
+
+def health_argv(command: str) -> list[str]:
+    """A health command as the program and arguments it is run with.
+
+    The daemon runs these by itself, outside every agent's sandbox, so there is no shell in between and
+    nothing that looks like shell syntax is accepted, quoted or not. Longer checks belong in a script.
+    """
+    if not isinstance(command, str):
+        raise ValidationError("A health command must be text: a program and its arguments.")
+    found = sorted(set(re.findall(r"[;&|<>()$`\n\r\0]", command)))
+    if found:
+        raise ValidationError(
+            f"Health command {command!r} uses shell syntax ({' '.join(repr(c) for c in found)}). It is run "
+            "without a shell: give one program and its arguments, or put the rest in a script.")
+    try:
+        words = shlex.split(command)
+    except ValueError as exc:
+        raise ValidationError(f"Health command {command!r} cannot be read: {exc}.") from exc
+    if not words:
+        raise ValidationError("A health command cannot be empty.")
+    if re.match(r"[A-Za-z_]\w*=", words[0]):
+        raise ValidationError(f"Health command {command!r} starts with a variable. Put `env` in front of it.")
+    return [str(Path(w).expanduser()) if w.startswith("~/") else w for w in words]
+
+
+def _command_list(field: str, value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+        raise ValidationError(f"{field} must be a list of commands.")
+    if field == "health_commands":
+        for command in value:
+            health_argv(command)
+    return list(value)
 
 
 # Every task state, in pipeline order (STAGED = created, waiting on dependencies).
@@ -908,9 +942,21 @@ class ControlPlaneEngine(WriteGateMixin):
         actor_id: str = "owner",
         tier: str = "governed",
         default_locks: list[dict[str, Any]] | None = None,
+        owner_tty: bool | None = None,
     ) -> dict[str, Any]:
+        """Register a project. The daemon passes `owner_tty` for every caller; None is a call from inside this process.
+
+        `gate_commands` run in the shell of whoever commits or merges. `health_commands` run in the
+        daemon, so a caller that is not the Owner cannot bring any.
+        """
         if tier not in _GATE_TIERS:
             raise ValidationError(f"tier must be one of {', '.join(_GATE_TIERS)}.")
+        gates = _command_list("gate_commands", gate_commands or [])
+        probes = _command_list("health_commands", health_commands or [])
+        if probes and owner_tty is False:
+            raise OwnerTTYRequiredError(
+                "Health commands are run by the board's daemon, so only the Owner sets them. Create the project "
+                "without them, then run: nyx-board project update <id> --owner --health-cmd '...'")
         starter_locks = self._validate_starter_locks(default_locks)
         slug = project_id.strip().lower()
         if not _PROJECT_ID_RE.fullmatch(slug):
@@ -966,8 +1012,8 @@ class ControlPlaneEngine(WriteGateMixin):
                     json.dumps(list(public_exclude_globs or [])),
                     int(bool(require_ticket_for_commits)),
                     live_restart_cmd.strip() if live_restart_cmd else None,
-                    json.dumps(list(gate_commands or [])),
-                    json.dumps(list(health_commands or [])),
+                    json.dumps(gates),
+                    json.dumps(probes),
                     resolved_state,
                     int(default_head_ttl_seconds),
                     now_iso,
@@ -1079,6 +1125,10 @@ class ControlPlaneEngine(WriteGateMixin):
         unknown = set(updates) - allowed_fields
         if unknown:
             raise ValidationError(f"Unsupported project update fields: {sorted(unknown)}")
+        # Holding the Head lease is a name anyone on the socket can claim. It does not choose what runs.
+        commands = [k for k in ("gate_commands", "health_commands") if updates.get(k) is not None]
+        if commands:
+            self._require_owner_tty(owner_tty, f"set {' and '.join(commands)}")
 
         with self._tx():
             self._get_project_row(project_id)
@@ -1092,12 +1142,9 @@ class ControlPlaneEngine(WriteGateMixin):
             for key, val in updates.items():
                 if val is None and key not in {"target_machine", "live_restart_cmd", "live_repo_path", "live_subdir"}:
                     continue
-                if key == "gate_commands":
-                    cols.append("gate_commands_json = ?")
-                    vals.append(json.dumps(list(val)))
-                elif key == "health_commands":
-                    cols.append("health_commands_json = ?")
-                    vals.append(json.dumps(list(val)))
+                if key in ("gate_commands", "health_commands"):
+                    cols.append(f"{key}_json = ?")
+                    vals.append(json.dumps(_command_list(key, val)))
                 elif key == "public_exclude_globs":
                     cols.append("public_exclude_globs_json = ?")
                     vals.append(json.dumps(list(val)))

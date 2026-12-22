@@ -1,14 +1,26 @@
-"""Self-reconciling 3-way sync, branch, stash, worktree, scratch, and health watcher."""
+"""Self-reconciling 3-way sync, branch, stash, worktree, scratch, and health watcher.
+
+This runs inside the daemon: as the user, outside every agent's sandbox. The
+repositories it looks at are writable by those agents, and a repository's own
+config can name programs for git to run (clean filters, fsmonitor, hooks, ssh
+commands, signature checkers). So git is never let near that config with a
+command that could act on it, and health probes run without a shell.
+"""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
+import re
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .config import BoardConfig
-from .engine import ControlPlaneEngine
+from .engine import ControlPlaneEngine, health_argv
+from .errors import ValidationError
 from .locks import glob_match
 from .snapshots import render_project_snapshots
 from .timeutil import format_local_12h
@@ -24,13 +36,104 @@ RECONCILER_MANAGED_ALERT_TYPES: tuple[str, ...] = (
 )
 
 
+# Turned off for every command, whatever the repository's config says.
+_GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat",
+        "-c", "log.showSignature=false")
+_USER_GIT_CONFIG = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+
+
+def _git_env(**extra: str) -> dict[str, str]:
+    """The daemon's environment without what a git hook may have left in it, and with every transport shut."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _USER_GIT_CONFIG}
+    env.update(GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    env.update(extra)
+    return env
+
+
 def _run_git(repo_dir: Path, args: list[str], *, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo_dir), *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    """For commands that only read refs and objects. Anything that reads the working tree goes through _git_view."""
+    return subprocess.run([*_GIT, "-C", str(repo_dir), *args], capture_output=True, text=True, errors="replace",
+                          timeout=timeout, stdin=subprocess.DEVNULL, env=_git_env())
+
+
+# Settings taken over from a repository's own config: plain words that change how files compare, never a command.
+_PLAIN_SETTINGS = ("core.autocrlf", "core.checkstat", "core.eol", "core.filemode", "core.ignorecase",
+                   "core.precomposeunicode", "core.sparsecheckout", "core.sparsecheckoutcone", "core.symlinks",
+                   "core.trustctime", "extensions.objectformat", "extensions.refstorage",
+                   "core.repositoryformatversion", "status.showuntrackedfiles")
+_SHARED_FILES = ("objects", "refs", "packed-refs", "logs", "info", "reftable", "shallow")
+
+
+@contextlib.contextmanager
+def _git_view(path: Path, settings: dict[str, str] | None = None) -> Iterator[dict[str, str] | None]:
+    """Environment for running git on the checkout at `path` with a config of our own, or None if it is no checkout.
+
+    Reading .git/config and then overriding what looks dangerous loses to an agent that rewrites the
+    file in between. Here git never opens it: the shared half of the repository is a temporary folder
+    with links to the real objects, refs and exclude list, and a config holding only plain settings.
+    """
+    found = _run_git(path, ["rev-parse", "--absolute-git-dir", "--git-common-dir"])
+    dirs = found.stdout.splitlines()
+    if found.returncode != 0 or len(dirs) != 2:
+        yield None
+        return
+    common = (path / dirs[1]).resolve()
+    listed = subprocess.run([*_GIT, "config", "--file", str(common / "config"), "--null", "--list"],
+                            capture_output=True, text=True, errors="replace", timeout=15.0, env=_git_env())
+    lines = []
+    for item in listed.stdout.split("\0"):
+        key, _, value = item.partition("\n")
+        if key in _PLAIN_SETTINGS and re.fullmatch(r"[A-Za-z0-9]{1,16}", value):
+            section, name = key.split(".")
+            lines.append(f"[{section}]\n\t{name} = {value}\n")
+    with tempfile.TemporaryDirectory(prefix="nyx-board-git-") as tmp:
+        view = Path(tmp)
+        for name in _SHARED_FILES:
+            if (common / name).exists():
+                (view / name).symlink_to(common / name)
+        (view / "config").write_text("".join(lines), encoding="utf-8")
+        for key, value in (settings or {}).items():
+            subprocess.run([*_GIT, "config", "--file", str(view / "config"), "--add", key, value],
+                           capture_output=True, timeout=15.0, env=_git_env(), check=True)
+        yield _git_env(GIT_DIR=dirs[0], GIT_COMMON_DIR=str(view), GIT_WORK_TREE=str(path))
+
+
+def _uncommitted(path: Path) -> list[str]:
+    """Lines of `git status --porcelain`. A submodule counts when its commit moved; its own files are not looked into."""
+    with _git_view(path) as env:
+        if env is None:
+            return []
+        proc = subprocess.run([*_GIT, "status", "--porcelain", "--ignore-submodules=dirty"], cwd=str(path), env=env,
+                              capture_output=True, text=True, errors="replace", timeout=30.0, stdin=subprocess.DEVNULL)
+    return [line for line in proc.stdout.splitlines() if line.strip()] if proc.returncode == 0 else []
+
+
+def _fetch(repo_dir: Path, remote: str) -> subprocess.CompletedProcess[str]:
+    """`git fetch`, over the usual transports, using the user's own git settings but none of the repository's."""
+    url = _run_git(repo_dir, ["config", "--get", f"remote.{remote}.url"]).stdout.strip()
+    settings = {f"remote.{remote}.url": url, f"remote.{remote}.fetch": f"+refs/heads/*:refs/remotes/{remote}/*",
+                "gc.auto": "0", "maintenance.auto": "false"}
+    with _git_view(repo_dir, settings) as env:
+        args = [*_GIT, "fetch", "--no-tags", "--no-recurse-submodules", remote]
+        if env is None or not url:
+            return subprocess.CompletedProcess(args, 128, "", f"no address for remote {remote!r}")
+        return subprocess.run(args, cwd=str(repo_dir), env={**env, "GIT_ALLOW_PROTOCOL": "https:http:ssh:git:file"},
+                              capture_output=True, text=True, errors="replace", timeout=30.0, stdin=subprocess.DEVNULL)
+
+
+def _probe(command: str, cwd: Path) -> dict[str, Any]:
+    """Run one health command, without a shell."""
+    try:
+        proc = subprocess.run(health_argv(command), cwd=str(cwd) if cwd.is_dir() else None, capture_output=True,
+                              text=True, errors="replace", timeout=30.0, stdin=subprocess.DEVNULL)
+        code, out, err = proc.returncode, proc.stdout, proc.stderr
+    except ValidationError as exc:           # set before shell syntax was refused
+        code, out, err = 126, "", f"Not run. {exc}"
+    except subprocess.TimeoutExpired as exc:
+        code, out, err = 124, exc.stdout if isinstance(exc.stdout, str) else "", "Health command timed out after 30s"
+    except OSError as exc:
+        code, out, err = 127, "", f"Could not be started: {exc}"
+    return {"command": command, "exit_code": code, "stdout": out[-1000:], "stderr": err[-1000:]}
 
 
 def _rev_parse(repo_dir: Path, ref: str) -> str | None:
@@ -70,7 +173,7 @@ def _git_tree_blob_map(
     clean_sub = subdir.strip().strip("/") if subdir and subdir.strip() else None
     if clean_sub:
         args.extend(["--", clean_sub])
-    proc = subprocess.run(["git", "-C", str(repo_dir), *args], capture_output=True, timeout=20.0)
+    proc = subprocess.run([*_GIT, "-C", str(repo_dir), *args], capture_output=True, timeout=20.0, env=_git_env())
     if proc.returncode != 0:
         return None
 
@@ -133,9 +236,10 @@ def _git_tree_sha256_map(
     for rel_path, mode_oid in blob_map.items():
         oid = mode_oid.split(":", 1)[1]
         proc = subprocess.run(
-            ["git", "-C", str(repo_dir), "cat-file", "blob", oid],
+            [*_GIT, "-C", str(repo_dir), "cat-file", "blob", oid],
             capture_output=True,
             timeout=15.0,
+            env=_git_env(),
         )
         if proc.returncode != 0:
             return None
@@ -217,8 +321,12 @@ def reconcile_project(
     run_health: bool = True,
     render_snapshots: bool = True,
     snapshot_out_dir: str | Path | None = None,
+    health_skipped: str | None = None,
 ) -> dict[str, Any]:
-    """Inspect git 3-way sync, branches, stashes, worktrees, scratch, leases, and health probes."""
+    """Inspect git 3-way sync, branches, stashes, worktrees, scratch, leases, and health probes.
+
+    `health_skipped` is the daemon's reason for not running the probes for this caller; it is reported back.
+    """
     proj = engine.get_project(project_id)
     repo_dir = Path(proj["repo_path"]).expanduser().resolve()
     live_repo_dir = (
@@ -270,7 +378,7 @@ def reconcile_project(
         sync_status["remote_configured"] = remote_configured
 
         if fetch_remote and remote_configured:
-            fetch_proc = _run_git(repo_dir, ["fetch", "--no-tags", proj["remote_name"]], timeout=30.0)
+            fetch_proc = _fetch(repo_dir, proj["remote_name"])
             sync_status["fetch_exit_code"] = fetch_proc.returncode
             if fetch_proc.returncode != 0:
                 sync_status["fetch_stderr"] = fetch_proc.stderr.strip()
@@ -457,27 +565,24 @@ def reconcile_project(
                 )
                 continue
 
-            dirty_lines: list[str] = []
-            status_proc = _run_git(wt_path, ["status", "--porcelain"])
-            if status_proc.returncode == 0:
-                dirty_lines = [l for l in status_proc.stdout.splitlines() if l.strip()]
-                if dirty_lines:
-                    info = {
-                        "worktree_path": str(wt_path),
-                        "branch": wt.get("branch"),
-                        "dirty_count": len(dirty_lines),
-                        "sample": dirty_lines[:15],
+            dirty_lines = _uncommitted(wt_path)
+            if dirty_lines:
+                info = {
+                    "worktree_path": str(wt_path),
+                    "branch": wt.get("branch"),
+                    "dirty_count": len(dirty_lines),
+                    "sample": dirty_lines[:15],
+                }
+                dirty_worktrees.append(info)
+                findings.append(
+                    {
+                        "alert_type": "DIRTY_WORKTREE",
+                        "fingerprint": f"dirty_worktree:{wt_path}",
+                        "severity": "warn",
+                        "summary": f"Dirty worktree {wt_path.name} ({len(dirty_lines)} uncommitted change(s))",
+                        "details": info,
                     }
-                    dirty_worktrees.append(info)
-                    findings.append(
-                        {
-                            "alert_type": "DIRTY_WORKTREE",
-                            "fingerprint": f"dirty_worktree:{wt_path}",
-                            "severity": "warn",
-                            "summary": f"Dirty worktree {wt_path.name} ({len(dirty_lines)} uncommitted change(s))",
-                            "details": info,
-                        }
-                    )
+                )
 
             # Flag clean secondary worktrees that have no active ticket and are already merged
             if not dirty_lines and wt_path != repo_dir and str(wt_path) not in active_wt_paths:
@@ -503,26 +608,24 @@ def reconcile_project(
 
         # Also inspect live_repo_path cleanliness if distinct from repo_path
         if proj.get("live_repo_path") and live_repo_dir != repo_dir and live_repo_dir.is_dir():
-            live_status = _run_git(live_repo_dir, ["status", "--porcelain"])
-            if live_status.returncode == 0:
-                live_dirty = [l for l in live_status.stdout.splitlines() if l.strip()]
-                if live_dirty:
-                    info = {
-                        "worktree_path": str(live_repo_dir),
-                        "role": "live_checkout",
-                        "dirty_count": len(live_dirty),
-                        "sample": live_dirty[:15],
+            live_dirty = _uncommitted(live_repo_dir)
+            if live_dirty:
+                info = {
+                    "worktree_path": str(live_repo_dir),
+                    "role": "live_checkout",
+                    "dirty_count": len(live_dirty),
+                    "sample": live_dirty[:15],
+                }
+                dirty_worktrees.append(info)
+                findings.append(
+                    {
+                        "alert_type": "DIRTY_WORKTREE",
+                        "fingerprint": f"dirty_worktree:{live_repo_dir}",
+                        "severity": "critical",
+                        "summary": f"Live checkout {live_repo_dir.name} has {len(live_dirty)} uncommitted change(s)",
+                        "details": info,
                     }
-                    dirty_worktrees.append(info)
-                    findings.append(
-                        {
-                            "alert_type": "DIRTY_WORKTREE",
-                            "fingerprint": f"dirty_worktree:{live_repo_dir}",
-                            "severity": "critical",
-                            "summary": f"Live checkout {live_repo_dir.name} has {len(live_dirty)} uncommitted change(s)",
-                            "details": info,
-                        }
-                    )
+                )
 
     # 5. Detect orphaned scratch outputs in <project.state_dir>/scratch
     state_dir = Path(proj["state_dir"]).expanduser().resolve() if proj.get("state_dir") else None
@@ -558,28 +661,7 @@ def reconcile_project(
     # 6. Run configured project health probes (Rule 10: capture full stdout & stderr)
     if run_health:
         for cmd in proj.get("health_commands") or []:
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    shell=True,
-                    cwd=str(repo_dir) if repo_dir.is_dir() else None,
-                    capture_output=True,
-                    text=True,
-                    timeout=30.0,
-                )
-                entry = {
-                    "command": cmd,
-                    "exit_code": proc.returncode,
-                    "stdout": proc.stdout[-1000:],
-                    "stderr": proc.stderr[-1000:],
-                }
-            except subprocess.TimeoutExpired as exc:
-                entry = {
-                    "command": cmd,
-                    "exit_code": 124,
-                    "stdout": (exc.stdout or "")[-500:] if isinstance(exc.stdout, str) else "",
-                    "stderr": "Health command timed out after 30s",
-                }
+            entry = _probe(cmd, repo_dir)
             health_results.append(entry)
             if entry["exit_code"] != 0:
                 findings.append(
@@ -596,7 +678,8 @@ def reconcile_project(
         project_id=project_id,
         sync_status=sync_status,
         findings=findings,
-        managed_alert_types=list(RECONCILER_MANAGED_ALERT_TYPES),
+        # Probes that were not run say nothing about an alert they raised earlier: leave it open.
+        managed_alert_types=[t for t in RECONCILER_MANAGED_ALERT_TYPES if run_health or t != "HEALTH_FAILURE"],
     )
 
     snapshot_info: dict[str, Any] | None = None
@@ -616,6 +699,7 @@ def reconcile_project(
         "stale_worktrees": stale_worktrees,
         "orphaned_scratch": orphaned_scratch,
         "health_results": health_results,
+        "health_skipped": health_skipped,
         "maintenance": maintenance,
         "opened_alerts": recorded["opened_alerts"],
         "updated_alerts": recorded["updated_alerts"],
@@ -630,6 +714,7 @@ def reconcile_all_projects(
     fetch_remote: bool = False,
     run_health: bool = True,
     render_snapshots: bool = True,
+    health_skipped: str | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for proj in engine.list_projects():
@@ -640,6 +725,7 @@ def reconcile_all_projects(
                 fetch_remote=fetch_remote,
                 run_health=run_health,
                 render_snapshots=render_snapshots,
+                health_skipped=health_skipped,
             )
         )
     return results

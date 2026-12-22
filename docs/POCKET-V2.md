@@ -13,9 +13,9 @@ It is one module: Python 3.11+ standard library, no packages, and a page that
 loads nothing from the internet. `pocket.py` still owns the server, the PIN
 and the page.
 
-> **Status:** the module, its look and its script are finished and tested, but
-> **not switched on**. `pocket.py` needs the lines under [Wire-in](#wire-in)
-> first. Until then the running Pocket is unchanged.
+> **Status:** part of Control Hub v2.2. `pocket.py` serves these views: the
+> proposals have a tab of their own, tasks with a commit get a Diff button, and
+> the curves sit on the Now tab. [Wire-in](#wire-in) shows how it is connected.
 
 ## How it fits together
 
@@ -131,7 +131,7 @@ wrap; nothing scrolls sideways.
 
 ## Wire-in
 
-Five lines in `pocket.py` turn on the endpoints, the look and the script:
+Five lines in `pocket.py` connect the endpoints, the look and the script:
 
 ```python
 from . import pocket_rich                                             # 1  with the other imports
@@ -152,19 +152,19 @@ def make_handler(pk):
 The session check must come first: `handle_rich_route` does not know who is
 asking.
 
-Then place the views where they belong in `APP_JS`. `NyxRich.panel(path, every)`
+`APP_JS` then places the views where they belong. `NyxRich.panel(path, every)`
 returns a node that loads itself, and reads again when it is older than
 `every` milliseconds. It is the same node on every redraw, so Pocket's
 three-second refresh does not fold what you opened:
 
 ```js
-NyxRich.panel('/fragment/sparklines', 3000)                                                 // in vNow
+NyxRich.panel('/fragment/sparklines', 2500)                                                 // in vNow
 NyxRich.panel('/fragment/proposals?project=' + encodeURIComponent(st.project.name), 60000)  // a tab of its own
 NyxRich.diff(st.project.name, sha)                                                          // in a sheet
 ```
 
-`/api/state` does not send commit SHAs today, so the page needs one from
-somewhere (a ticket's `commit_sha`, for example) before it can offer a diff.
+`/api/state` sends a `commit_sha` with each task that has a commit to show, so
+the page offers a Diff button only where there is something to open.
 
 ## Tests
 
@@ -177,8 +177,4 @@ handler on 127.0.0.1. It covers SHA checks, every kind of change, both caps, a
 repository whose config tries to start programs, hostile text in every field,
 locked paths, filters, the curve, and the sign-in in front of it all.
 
-`tests/run_all.sh` does not run this suite yet. Add:
-
-```
-run "Nyxus Pocket v2 rich views"         python3 tests/test_pocket_rich.py
-```
+`tests/run_all.sh` runs it with the rest.

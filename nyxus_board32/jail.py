@@ -22,7 +22,8 @@ locked path (configured in ~/.config/nyxus-board-32/locked-words.list) give
 
 Options:
     --profile NAME      whose config folder to bind: none (default), claude,
-                        claude-ultra, codex, gemini, agy, grok
+                        codex, gemini, agy, grok, or claude-NAME for another
+                        Claude account kept in ~/.claude-NAME
     --rw DIR            one more folder, read-write   (repeatable)
     --ro PATH           one more path, read-only      (repeatable)
     --setenv K=V        set a variable inside         (repeatable)
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import shlex
 import shutil
 import sys
@@ -71,13 +73,12 @@ SENSITIVE = (
 PROFILES: dict[str, dict] = {
     "none": {},
     "claude": {"rw": ["~/.claude", "~/.claude.json"], "bins": ["claude"]},
-    "claude-ultra": {"rw": ["~/.claude-ultra"], "bins": ["claude", "claude-ultra"], "links": "~/.claude",
-                     "env": {"CLAUDE_CONFIG_DIR": "~/.claude-ultra"}},
     "codex": {"rw": ["~/.codex"], "bins": ["codex"]},
     "gemini": {"rw": ["~/.gemini"], "bins": ["gemini"]},
     "agy": {"rw": ["~/.gemini"], "bins": ["agy"]},
     "grok": {"rw": ["~/.grok", "~/.config/grok"], "bins": ["grok"]},
 }
+_CLAUDE_ACCOUNT = re.compile(r"claude-[a-z0-9][a-z0-9-]{0,30}")
 BOARD_BINS = ("nyx-board", "nyx-board-mcp", "nyx-board-wait")
 
 # The controlled /etc: enough to resolve names, verify TLS and start a shell.
@@ -93,6 +94,19 @@ ENV_PASS = ("TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "T
 
 class JailError(Exception):
     """The request is refused. Exit code 3."""
+
+
+def profile_for(name: str, home: str) -> dict:
+    """What a profile makes visible. Raises JailError for a name that means nothing here.
+
+    Claude Code can be signed in to several accounts, each with a config folder of its own. `claude-NAME` is the one
+    kept in ~/.claude-NAME, whatever it is called.
+    """
+    if name in PROFILES:
+        return PROFILES[name]
+    if _CLAUDE_ACCOUNT.fullmatch(name) and os.path.isdir(os.path.join(home, "." + name)):
+        return {"rw": [f"~/.{name}"], "bins": ["claude", name], "links": "~/.claude", "env": {"CLAUDE_CONFIG_DIR": f"~/.{name}"}}
+    raise JailError(f"unknown profile {name!r} (have: {', '.join(PROFILES)}, and claude-NAME for a ~/.claude-NAME folder)")
 
 
 def has_locked(path: str) -> bool:
@@ -251,8 +265,7 @@ def build(project: str, command: list[str], *, profile: str = "none", rw: tuple 
     """The bwrap command line for one jailed run. Raises JailError to refuse."""
     home = home_dir()
     vault = vault_dir(home)
-    if profile not in PROFILES:
-        raise JailError(f"unknown profile {profile!r} (have: {', '.join(PROFILES)})")
+    prof = profile_for(profile, home)
 
     # ── the one project ──────────────────────────────────────────────
     if has_locked(project):
@@ -332,7 +345,6 @@ def build(project: str, command: list[str], *, profile: str = "none", rw: tuple 
         if k in os.environ:
             env[k] = os.environ[k]
 
-    prof = PROFILES[profile]
     for p in prof.get("rw", ()):
         plan.bind(_expand(p, home), f"{profile}'s own config and sign-in", rw=True, checked=False)
     if prof.get("links"):

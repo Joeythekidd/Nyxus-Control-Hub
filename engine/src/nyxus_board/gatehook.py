@@ -29,11 +29,11 @@ from .writegate import (
     FILE_TOOLS,
     GATED_TOOLS,
     GateMap,
-    collect_touches,
     decide_offline,
     needs_board,
     resolve_path,
 )
+from .writegate_engine import all_touches
 
 CHECK_TIMEOUT_SECONDS = 3.0
 
@@ -99,7 +99,7 @@ def check_hook(hook: dict[str, Any], cfg: BoardConfig) -> tuple[int, str]:
     if gmap is not None:
         if gmap.gate_off(datetime.now(timezone.utc)):
             return 0, ""
-        touches = collect_touches(hook, gmap)
+        touches = all_touches(hook, gmap)
         if not needs_board(touches, gmap):
             return 0, ""  # nothing governed is involved: no need to ask the board
 

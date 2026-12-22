@@ -13,6 +13,13 @@ the client:
 
 Anything else, or any answer that does not parse exactly, is "unknown", and
 unknown never passes an Owner check.
+
+A terminal is not a person: any program can open one for itself. So two more
+questions are asked of the kernel. Is the peer in a sandbox (Linux: a user or
+pid namespace of its own)? Is one of its parent processes an AI agent program?
+Neither may confirm as the Owner. What this cannot catch is a program that runs
+as the same user, outside any sandbox, and first detaches itself from the agent
+that started it. Only a sandbox or a separate user stops that.
 """
 
 from __future__ import annotations
@@ -26,7 +33,7 @@ import stat
 import struct
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .errors import (
@@ -49,6 +56,7 @@ from .errors import (
     TransportError,
     ValidationError,
 )
+from .harnesses import from_comm
 
 MAX_MESSAGE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling per NDJSON line
 
@@ -81,6 +89,9 @@ class PeerCredentials:
     pid: int
     uid: int
     gid: int
+    # Was the peer in a sandbox when its connection was accepted? None: nobody has looked. Settled
+    # that early so a sandboxed program cannot connect, exit and wait for its pid to pass to another.
+    sandboxed: bool | None = field(default=None, compare=False, repr=False)
 
 
 # macOS <sys/un.h> / <sys/ucred.h>. Python exposes some of these on macOS
@@ -115,7 +126,7 @@ def _linux_peer_credentials(conn: socket.socket) -> PeerCredentials | None:
     try:
         raw = conn.getsockopt(socket.SOL_SOCKET, so_peercred, struct.calcsize("3i"))
         pid, uid, gid = struct.unpack("3i", raw)
-        return PeerCredentials(pid=pid, uid=uid, gid=gid)
+        return PeerCredentials(pid=pid, uid=uid, gid=gid, sandboxed=_linux_sandboxed(pid))
     except (OSError, struct.error, TypeError):
         return None
 
@@ -144,6 +155,112 @@ def _darwin_peer_credentials(conn: socket.socket) -> PeerCredentials | None:
     except (OSError, TypeError, struct.error):
         pid = 0           # uid is still known; with no pid no Owner TTY check can pass
     return PeerCredentials(pid=pid, uid=int(uid), gid=int(groups[0]))
+
+
+# The kernel gives the machine's first user and pid namespaces these fixed numbers (linux/proc_ns.h).
+_FIRST_NAMESPACE = {"user": "user:[4026531837]", "pid": "pid:[4026531836]"}
+
+
+def _linux_sandboxed(pid: int) -> bool:
+    """Is process `pid` in a user or pid namespace other than ours and the machine's own? Unknown is yes."""
+    for kind, first in _FIRST_NAMESPACE.items():
+        try:
+            theirs, ours = os.readlink(f"/proc/{pid}/ns/{kind}"), os.readlink(f"/proc/self/ns/{kind}")
+        except OSError:
+            return True
+        if theirs not in (ours, first):
+            return True
+    return False
+
+
+def peer_is_sandboxed(peer: PeerCredentials | None, *, platform: str | None = None) -> bool:
+    """Is the peer in a sandbox or container that this daemon is outside of (bwrap, for one)?
+
+    Linux only: the agent jail exists only there, and macOS gives a process nothing to tell it by.
+    """
+    if not _platform(platform).startswith("linux"):
+        return False
+    if peer is None:
+        return True
+    return peer.sandboxed if peer.sandboxed is not None else _linux_sandboxed(peer.pid)
+
+
+# Terminal agents the write gate has no adapter for (harnesses.py names those it has).
+_OTHER_AGENTS = frozenset({"aider", "amp", "copilot", "crush", "cursor-agent", "goose", "opencode", "qwen"})
+_INTERPRETER = re.compile(r"(?:node|nodejs|bun|deno|python)[0-9.]*(?:-mainthread)?")   # Node names itself node-MainThread
+
+
+def _agent_name(name: str) -> str | None:
+    base = re.sub(r"\.(?:exe|py|[cm]?js)$", "", name.strip().lower())
+    return base if base in _OTHER_AGENTS or from_comm(base) else None
+
+
+def _agent_script(argv: list[str]) -> str | None:
+    """The agent an interpreter is running: `node /usr/bin/gemini`, `node .../node_modules/@openai/codex/bin/x.js`."""
+    for arg in argv[1:5]:
+        if re.fullmatch(r"-[A-Za-z]*[ce]|-p|--eval|--print", arg):
+            return None              # what follows is program text, not the name of a program
+        parts = arg.split("/")
+        names = [parts[-1]]
+        if "node_modules" in parts:
+            package = parts[len(parts) - parts[::-1].index("node_modules"):]
+            names += [p for p in package[:2] if not p.startswith("@")][:1]
+        for name in names:
+            if found := _agent_name(name):
+                return found
+    return None
+
+
+def _process_argv(pid: int, platform: str) -> list[str]:
+    if platform == "darwin":
+        return (_run_tool(["ps", "-o", "args=", "-p", str(int(pid))]) or "").split()
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", encoding="utf-8", errors="replace") as f:
+            return f.read().split("\0")
+    except OSError:
+        return []
+
+
+def _another_users(pid: int) -> bool:
+    """Is there a process `pid` that belongs to somebody else? Works when /proc hides it (hidepid)."""
+    try:
+        os.kill(pid, 0)          # signal 0 is never delivered: the kernel only answers whether it could be
+    except PermissionError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def peer_agent_program(peer: PeerCredentials | None, *, platform: str | None = None) -> str | None:
+    """The AI agent program the peer runs under ("claude, pid 4000"), or None if there is none.
+
+    Every parent is looked at, up to init, or up to one that another user runs and /proc hides (login,
+    sshd). If the line of parents ends any other way the answer is "an unknown program", which is
+    refused like an agent.
+    """
+    from .writegate import ProcTree          # it imports this module
+
+    plat = _platform(platform)
+    tree = ProcTree(platform=plat)
+    for _attempt in range(2):                # a parent may exit while it is being looked at
+        pid, seen = peer.pid if peer is not None else 0, 0
+        while pid > 1 and seen < 64:
+            stat_line = tree.stat(pid)
+            if stat_line is None:
+                if seen and _another_users(pid):
+                    return None
+                break
+            parent, _start, comm = stat_line
+            name = _agent_name(comm)
+            if name is None and _INTERPRETER.fullmatch(comm.strip().lower()):
+                name = _agent_script(_process_argv(pid, plat))
+            if name:
+                return f"{name}, pid {pid}"
+            pid, seen = parent, seen + 1
+        if seen and pid <= 1:
+            return None
+    return "an unknown program"
 
 
 def _is_real_tty_path(target: str) -> bool:
@@ -189,14 +306,14 @@ _DARWIN_TTY = re.compile(r"(?:tty[A-Za-z0-9]{1,12}|console)")
 def verify_peer_interactive_tty(
     peer: PeerCredentials | None, *, platform: str | None = None, run: Runner | None = None
 ) -> bool:
-    """Is the peer process attached to a real interactive terminal? Linux: /proc; macOS: ps + lsof."""
+    """Is the peer attached to a real interactive terminal, outside any sandbox? Linux: /proc; macOS: ps + lsof."""
     if peer is None or peer.pid <= 0:
         return False
     plat = _platform(platform)
     if plat == "darwin":
         return _darwin_peer_tty(peer, run or _run_tool)
-    if not plat.startswith("linux"):
-        return False
+    if not plat.startswith("linux") or peer_is_sandboxed(peer, platform=plat):
+        return False                 # a sandbox has a /dev/pts of its own: its names mean nothing out here
     try:
         stdin_target = os.readlink(f"/proc/{peer.pid}/fd/0")
         stdout_target = os.readlink(f"/proc/{peer.pid}/fd/1")

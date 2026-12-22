@@ -18,7 +18,9 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -26,13 +28,16 @@ import tempfile
 import termios
 import time
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 
-from nyxus_board32 import panels, textutil, theme as T  # noqa: E402
+from nyxus_board32 import launcher, panels, textutil, theme as T  # noqa: E402
 from nyxus_board32.canvas import Canvas  # noqa: E402
 from vt import Screen  # noqa: E402
 
@@ -160,6 +165,69 @@ class GhosttyOptions(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
+class LookOfAWindow(unittest.TestCase):
+    """launcher.py's own part: which look a board gets, before any window is opened."""
+
+    def setUp(self) -> None:
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(T.set_contrast, "crisp" if T.CRISP else "standard")
+        for k in (T.CONTRAST_ENV, T.DPI_PROFILE_ENV):
+            os.environ.pop(k, None)
+
+    def look(self, mon: dict, profile: str = "auto", font: float | None = None, cover: float = 0.94) -> tuple:
+        out = StringIO()
+        with redirect_stdout(out):
+            look = launcher.look_for(mon, launcher.geometry(mon, cover), profile, font)
+        return look, out.getvalue()
+
+    def test_the_monitor_decides_unless_told_otherwise(self) -> None:
+        for mon, profile, font, want in (
+            (TV, "auto", None, ("tv32", 15, 1.0, "crisp")), (LAPTOP, "auto", None, ("laptop", 14, 1.0, "standard")),
+            (UHD, "auto", None, ("4k", 30, 1.0, "standard")), (UHD, "tv32", None, ("tv32", 30, 1.0, "crisp")),
+            (TV, "laptop", 11.5, ("laptop", 11.5, 1.0, "standard")),
+        ):
+            with self.subTest(mon["name"], profile=profile, font=font):
+                look, said = self.look(mon, profile, font)
+                self.assertEqual((look.profile, look.font, look.scale, look.contrast), want)
+                self.assertEqual(said, "")
+        os.environ[T.CONTRAST_ENV] = " Crisp "
+        self.assertEqual(self.look(LAPTOP)[0].contrast, "crisp")
+        self.assertIn("eDP-1 runs at scale 1.25", self.look(dict(LAPTOP, scale=1.25))[1])
+
+    def test_a_setting_reaches_ghostty_as_one_word(self) -> None:
+        with mock.patch.object(launcher, "ghostty_config", side_effect=lambda options, path: options), \
+                mock.patch.object(T, "ghostty_options", return_value={"font-family": "Two Words; ls"}):
+            cmd = launcher.ghostty_cmd(launcher.APP_ID, launcher.Look("laptop", 14, 1.0, "standard"), ["--project", "demo"])
+        words = shlex.split(cmd)
+        self.assertIn("--font-family=Two Words; ls", words)
+        self.assertIn("--background=#030203", words)
+        self.assertEqual(words[words.index("-e"):], ["-e", "env", f"{T.CONTRAST_ENV}=standard", BIN, "--here", "--project", "demo"])
+
+    def test_in_this_terminal_a_profile_sets_the_contrast_and_only_when_asked_for(self) -> None:
+        def here(profile: str, mons, asked: bool = True) -> tuple:
+            for k in (T.CONTRAST_ENV, T.DPI_PROFILE_ENV):
+                os.environ.pop(k, None)
+            T.set_contrast("standard")
+            if asked:
+                os.environ[T.DPI_PROFILE_ENV] = profile
+            with mock.patch.object(launcher, "hypr_json", side_effect=mons if isinstance(mons, Exception) else lambda what: mons):
+                launcher.contrast_here(profile)
+            return os.environ.get(T.CONTRAST_ENV), T.CRISP
+        away = dict(LAPTOP, focused=False)
+        self.assertEqual(here("tv32", OSError("not needed")), ("crisp", True))
+        self.assertEqual(here("4k", OSError("not needed")), ("standard", False))
+        self.assertEqual(here("auto", [away, TV]), ("crisp", True), "auto goes by the focused monitor")
+        self.assertEqual(here("auto", [LAPTOP, dict(TV, focused=False)]), ("standard", False))
+        for nobody in (FileNotFoundError("hyprctl"), RuntimeError("no socket"), subprocess.TimeoutExpired("hyprctl", 5), [], [away]):
+            self.assertEqual(here("auto", nobody), ("standard", False), repr(nobody))
+        self.assertEqual(here("auto", [TV], asked=False), (None, False), "nobody asked: the board keeps its own colours")
+        os.environ.update({T.CONTRAST_ENV: "standard", T.DPI_PROFILE_ENV: "tv32"})
+        launcher.contrast_here("tv32")
+        self.assertEqual((os.environ[T.CONTRAST_ENV], T.CRISP), ("standard", False), "the user's own contrast wins")
+
+
 class Launcher(unittest.TestCase):
     """The real script against stand-in tools, up to the command Hyprland would run."""
 
@@ -180,12 +248,15 @@ class Launcher(unittest.TestCase):
         with open(os.path.join(self.bin, name), "w") as f:
             f.write(text)
 
-    def run_bin(self, *args: str, mons=(TV,), **env: str) -> subprocess.CompletedProcess:
-        self.write("monitors.json", json.dumps(list(mons)))
+    def env(self, **more: str) -> dict:
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("NYXUS_BOARD", "HYPRLAND"))}
         clean.update({"PATH": self.bin + ":" + os.environ["PATH"], "XDG_RUNTIME_DIR": os.path.join(self.tmp, "run"),
-                      "XDG_CONFIG_HOME": os.path.join(self.tmp, "config")}, **env)
-        return subprocess.run([BIN, *args], env=clean, capture_output=True, text=True, timeout=60)
+                      "XDG_CONFIG_HOME": os.path.join(self.tmp, "config")}, **more)
+        return clean
+
+    def run_bin(self, *args: str, mons=(TV,), **env: str) -> subprocess.CompletedProcess:
+        self.write("monitors.json", json.dumps(list(mons)))
+        return subprocess.run([BIN, *args], env=self.env(**env), capture_output=True, text=True, timeout=60)
 
     def calls(self) -> list:
         with open(os.path.join(self.bin, "calls.log")) as f:
@@ -251,6 +322,9 @@ class Launcher(unittest.TestCase):
             self.assertNotIn("background-blur", where)
         self.assertEqual(flags["font-style"], "Medium")
         self.assertIn("alpha-blending, background-blur", p.stderr)
+        flags, _, conf, _ = self.launched(REFUSE="cursor-style")
+        self.assertFalse({"cursor-style"} & (set(flags) | set(conf)), "nor one of the launcher's own")
+        self.assertEqual((flags["font-style"], conf["background-image"]), ("Medium", ""))
 
     def test_no_validation_means_no_extra_flags(self) -> None:
         self.write("ghostty", "#!/bin/sh\necho 'unknown action' >&2\nexit 1\n")
@@ -280,10 +354,45 @@ class Launcher(unittest.TestCase):
         for word in ("--here", "--desk", "--if-present", "--dpi-profile", "--sharp"):
             self.assertIn(word, text)
 
-    def test_the_watcher_can_still_recognise_the_process(self) -> None:
-        # launcher.watcher_pid() looks for this word in /proc/<pid>/cmdline.
+    def test_the_script_only_starts_the_launcher(self) -> None:
+        """PRP-0135: display profiles are part of launcher.py, not patched into it by the shell script."""
         with open(BIN) as f:
-            self.assertIn("nyxus_board32", f.read().split("exec python3", 1)[1].split('"$SELF" "$@"')[0])
+            code = [ln for ln in f.read().splitlines() if ln.strip() and not ln.startswith("#")]
+        self.assertEqual(code[-1], 'exec python3 -P -m nyxus_board32.launcher "$@"')
+        self.assertLessEqual(len(code), 5, code)
+
+    def test_autostart_says_that_it_picks_by_monitor(self) -> None:
+        p = self.run_bin("--autostart", "status", "--sharp")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"{T.DPI_PROFILE_ENV}=tv32", p.stderr)
+        self.assertEqual(self.run_bin("--autostart", "status").stderr, "")
+
+    def test_the_watcher_is_recognised_and_hands_its_profile_to_the_boards(self) -> None:
+        hypr = os.path.join(self.tmp, "run", "hypr", "test")
+        os.makedirs(hypr)
+        self.write("monitors.json", json.dumps([LAPTOP, TV]))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as events:
+            events.bind(os.path.join(hypr, ".socket2.sock"))
+            events.listen(1)
+            watcher = subprocess.Popen([BIN, "--watch", "--dpi-profile", "4k"], env=self.env(NYXUS_BOARD32_NOTIFIER="off"),
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                end = time.monotonic() + 60
+                log = ""
+                while log.count(" -> rc ") < 2 and watcher.poll() is None and time.monotonic() < end:
+                    time.sleep(0.1)
+                    try:
+                        with open(os.path.join(self.tmp, "run", "nyxus-board-32", "watch.log")) as f:
+                            log = f.read()
+                    except OSError:
+                        pass
+                self.assertEqual(log.count("display profile 4k"), 2, f"the parked and the pinned board: {log}")
+                # launcher.watcher_pid() looks for this program's name in /proc/<pid>/cmdline.
+                self.assertIn(f"watcher running (pid {watcher.pid})", self.run_bin("--status", mons=(LAPTOP, TV)).stdout)
+            finally:
+                watcher.terminate()
+                out = watcher.communicate(timeout=20)
+        self.assertEqual((watcher.returncode, *out), (0, "", ""))
 
 
 class CrispPalette(unittest.TestCase):

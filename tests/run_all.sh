@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every test suite, one after another, with real exit codes and nothing hidden.
 #
-#   tests/run_all.sh            all of them (about four minutes)
+#   tests/run_all.sh            all of them (about five minutes)
 #
 # Everything runs against temporary boards, vaults and config folders. The live
 # nyxus-board, ~/Projects and ~/.claude are never written to.
@@ -21,7 +21,9 @@ run "agent jail (real bwrap)"            python3 tests/test_agent_jail.py
 run "cockpit, alerts, watchdog, usage"   python3 tests/test_cockpit_v2.py
 run "layout, network, budgets, phone, tmux" python3 tests/test_desk_v2.py
 run "Stage Queue on the Queue Deck engine" python3 tests/test_queue_engine.py
+run "display profiles, contrast, sharp cells" python3 tests/test_sharpness_32in.py
 run "Nyxus Pocket (phone companion)"     python3 tests/test_pocket.py
+run "Nyxus Pocket v2 rich views"         python3 tests/test_pocket_rich.py
 run "Nyxus Pocket systemd user service"  python3 tests/test_pocket_service.py
 run "Control Hub v2 showcase page"       python3 tests/test_showcase.py
 run "showcase inline JS (node --check)"  python3 tests/check_inline_js.py

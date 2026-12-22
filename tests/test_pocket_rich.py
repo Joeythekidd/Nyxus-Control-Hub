@@ -672,22 +672,12 @@ class T5_Routes(TempCase):
         self.assertFalse(thread.is_alive())
 
     def test_wired_into_the_real_pocket_server(self) -> None:
-        """The documented wire-in, on pocket.py's own handler: same sign-in, same headers."""
+        """pocket.py's own handler answers the routes: same sign-in, same headers. (test_pocket.py does it over a real board.)"""
         desk = self.desk()
-        rich = R.context_for(desk)
-        self.addCleanup(rich.close)
         pk = pocket.Pocket({"pin": pocket.hash_pin("plum-rain-42"), "allow": {}, "allow_logins": [], "hosts": [], "session_hours": 1},
                            desk, os.path.join(self.tmp, "audit.log"))
-
-        class Wired(pocket.make_handler(pk)):
-            def _json(self, obj, code=200, extra=None):
-                # Where do_GET ends up for a signed-in GET it does not know: the wire-in goes just above that line.
-                path, _, query = self.path.partition("?")
-                if code == 404 and self.command == "GET" and path in R.RICH_ROUTES:
-                    return self._send(*R.handle_rich_route(path, query, rich))
-                return super()._json(obj, code, extra)
-
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Wired)
+        self.addCleanup(pk.close)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), pocket.make_handler(pk))
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
@@ -712,6 +702,9 @@ class T5_Routes(TempCase):
         self.assertIn("default-src 'self'", r.getheader("Content-Security-Policy"))
         self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
         self.assertEqual(json.loads(get("/api/proposals?status=NEW", cookie)[1])["matching"], 3)
+        self.assertEqual(json.loads(get("/api/sparklines", cookie)[1])["series"][0]["current"], 33.0)
+        pk.close()
+        self.assertTrue(pk.rich._stop.is_set(), "closing Pocket ends the vitals sampler")
 
 
 class T6_Assets(unittest.TestCase):

@@ -12,6 +12,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,9 +24,10 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_cockpit_v2 as base  # noqa: E402  (builds the temporary world)
+from cockpit_env import git, put  # noqa: E402
 from test_cockpit_v2 import W, feed, wait  # noqa: E402
 
-from nyxus_board32 import agents, pocket  # noqa: E402
+from nyxus_board32 import agents, pocket, pocket_rich  # noqa: E402
 
 PIN = "plum-rain-42"
 
@@ -103,7 +105,7 @@ class T10_Pieces(unittest.TestCase):
         if node:
             js = os.path.join(W.tmp, "pocket-app.js")
             with open(js, "w") as f:
-                f.write(pocket.APP_JS)
+                f.write(pocket.APP_JS + pocket_rich.POCKET_RICH_JS)
             r = subprocess.run([node, "--check", js], capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
         for asset in (pocket.PAGE, pocket.APP_JS, pocket.APP_CSS):
@@ -113,6 +115,23 @@ class T10_Pieces(unittest.TestCase):
         self.assertNotIn("setAttribute('style'", pocket.APP_JS)
         png = pocket.icon_png(180)
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_which_commit_a_task_stands_on(self) -> None:
+        built = lambda n, task, sha, cycle=1, **kw: dict({"id": f"TK-{n}", "role": "builder", "task_id": task, "commit_sha": sha,  # noqa: E731
+                                                         "cycle_number": cycle, "updated_at": f"2026-03-04T15:{n:02d}:00+00:00"}, **kw)
+        tasks = [{"id": "T-1", "state": "LANDED", "landed_commit_sha": "ABCDEF1234", "cycle_number": 1},
+                 {"id": "T-2", "state": "LANDED", "landed_commit_sha": None}, {"id": "T-3", "state": "STAGE_1_VERIFY", "cycle_number": 2},
+                 {"id": "T-4", "state": "BUILDING", "cycle_number": 2}, {"id": "T-5", "state": "STAGE_2_HEAD"},
+                 {"id": "T-6", "state": "HELD", "cycle_number": 1}, {"id": "T-7", "state": "STAGE_1_VERIFY"}, "junk", None]
+        tickets = [built(1, "T-1", "1111111"), built(2, "T-2", "2222222"), built(9, "T-3", "3333333", 2), built(8, "T-3", "4444444", 2),
+                   built(3, "T-3", "5555555", 1), built(4, "T-4", "6666666", 1), built(5, "T-4", None, 2), built(6, "T-5", "7777777", None),
+                   built(7, "T-6", "8888888"), built(10, "T-7", "main; rm -rf /"), built(11, "T-9", "9999999"),
+                   {"role": "verifier", "task_id": "T-7", "commit_sha": "aaaaaaa", "cycle_number": 1}, 7]
+        self.assertEqual(pocket.task_commits(tasks, tickets),
+                         {"T-1": "abcdef1234",      # what landed, not what was handed in
+                          "T-3": "3333333",         # this cycle's, and the last one submitted
+                          "T-5": "7777777", "T-6": "8888888"})
+        self.assertEqual(pocket.task_commits(None, {"error": "x"}), {})
 
     def test_refuses_to_start_without_a_pin_or_off_loopback(self) -> None:
         env = dict(W.env, NYXUS_BOARD32_POCKET=os.path.join(W.tmp, "no-such-pocket.json"))
@@ -178,7 +197,9 @@ class Phone:
         return self.post("/api/owner/code", {"id": r["id"], "code": r["code"] if code is None else code})
 
 
-class T20_Server(unittest.TestCase):
+class ServerCase(unittest.TestCase):
+    """The real server on a free port, over the temporary board, with one phone signed in."""
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.cfg = pocket.load_config(os.path.join(W.tmp, "absent.json"))
@@ -197,6 +218,7 @@ class T20_Server(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.srv.shutdown()
         cls.srv.server_close()
+        cls.srv.pocket.close()
         cls.desk.stop()
 
     def setUp(self) -> None:
@@ -204,6 +226,8 @@ class T20_Server(unittest.TestCase):
         self.cfg["allow_logins"] = []
         self.phone.get("/api/state?project=alpha")
 
+
+class T20_Server(ServerCase):
     def test_page_assets_and_security_headers(self) -> None:
         st, d, h = Phone(self.port).req("GET", "/")
         self.assertEqual(st, 200)
@@ -456,6 +480,249 @@ class T20_Server(unittest.TestCase):
         p.post("/api/logout", {})
         p.cookie = p.cookie or ""
         self.assertEqual(p.req("GET", "/api/state")[0], 401)
+
+
+# Just enough of a browser for the page's own script: it draws into plain objects and asks the running server.
+PAGE_RUNNER = r"""
+'use strict';
+const fs = require('fs'), vm = require('vm');
+const [script, base, cookie, task] = process.argv.slice(2);
+const bare = (html) => html.replace(/<[^>]*>/g, '');
+class El {
+  constructor(tag) { this.tag = tag; this.kids = []; this.className = ''; this.scrollTop = 0; this.on = {}; this.css = {}; this.dataset = {};
+    this.style = {setProperty: (k, v) => { this.css[k] = v; }}; }
+  appendChild(k) { this.kids.push(k); return k; }
+  replaceChildren(...kids) { this.kids = kids; }
+  addEventListener(name, fn) { this.on[name] = fn; }
+  set innerHTML(v) { this.html = v; this.kids = []; }
+  get innerHTML() { return this.html; }
+  set textContent(v) { this.html = undefined; this.kids = [{textContent: String(v)}]; }
+  get textContent() { return this.html !== undefined ? bare(this.html) : this.kids.map((k) => k.textContent).join(''); }
+  find(ok) { if (ok(this)) return this; for (const k of this.kids) { const hit = k.find && k.find(ok); if (hit) return hit; } return null; }
+  querySelector(css) { if (css !== '.sheet>div') throw new Error(css); const s = this.find((e) => /^sheet\b/.test(e.className)); return s && s.kids[0]; }
+  querySelectorAll() { return []; }
+}
+const app = new El('div'), seen = {}, asked = [], real = globalThis.fetch;
+let tick = null, picked = '';
+Object.assign(globalThis, {
+  window: globalThis, getSelection: () => picked, scrollTo() {},
+  document: {hidden: false, getElementById: () => app, createElement: (t) => new El(t), createTextNode: (t) => ({textContent: t}), addEventListener() {}},
+  setInterval: (fn) => { tick = fn; },
+  fetch: (path, opt) => { asked.push(path); return real(base + path, {...opt, headers: {...(opt || {}).headers, Cookie: cookie}}); },
+});
+const until = async (what, ok) => { for (let i = 0; i < 1800; i++) { const v = ok(); if (v) return v; await new Promise((r) => setTimeout(r, 25)); }
+  throw new Error('never: ' + what + '\n' + app.textContent.slice(0, 2000)); };
+const button = (at, label) => at.find((e) => e.tag === 'button' && e.textContent.trim().startsWith(label));
+const has = (word) => () => app.textContent.includes(word);
+const sheet = () => app.querySelector('.sheet>div');
+/* One turn of the page's own timer, and the answer to it. */
+const turn = async () => { const st = S.st; tick(); await until('a new state', () => S.st !== st); };
+(async () => {
+  vm.runInThisContext(fs.readFileSync(script, 'utf8'), {filename: 'app.js'});
+  await until('the sparklines on the Now tab', has('VITALS'));
+  seen.now = app.textContent;
+  seen.nav = app.find((e) => e.tag === 'nav').kids.map((b) => b.textContent);
+  button(app, 'Queue').on.click();
+  const row = app.find((e) => e.className === 'row' && e.textContent.includes(task));
+  button(row, 'Diff').on.click();
+  await until('the diff', () => sheet() && sheet().textContent.includes('COMMIT'));
+  seen.diff = sheet().textContent;
+  const reading = sheet(); reading.scrollTop = 321;
+  await turn(); await turn();
+  seen.kept = sheet() === reading;                     /* not drawn again under the reader's finger */
+  toast('hello'); seen.scroll = [sheet() !== reading, sheet().scrollTop];
+  button(sheet(), 'Close').on.click(); seen.closed = !sheet();
+  picked = 'some words'; const old = app.kids[0]; await turn(); seen.selection = app.kids[0] === old;
+  picked = ''; await turn(); seen.moved = app.kids[0] !== old;
+  button(app, 'Proposals').on.click();
+  await until('the proposals', has('Decide it on the computer'));
+  seen.proposals = app.textContent;
+  seen.asked = asked;
+  fs.writeSync(1, JSON.stringify(seen)); process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+class T30_RichViews(ServerCase):
+    """Commit diffs, proposals and sparklines through the running server: real commits, the real board, the page's own script."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        fb, repo = W.fb, os.path.join(W.vault, "alpha")
+
+        def commit(name: str, text: str, message: str) -> str:
+            put(os.path.join(repo, name), text)
+            git(repo, "add", name)
+            git(repo, "commit", "-q", "-m", message)
+            return git(repo, "rev-parse", "HEAD").strip()
+
+        def build(title: str, n: int, sha: str) -> str:
+            task = fb.task("alpha", title)
+            ticket = fb.ticket(task, "builder", f"{repo}/wt-rich{n}")
+            fb.take(ticket, f"builder-rich-{n}", "claude-opus-5-5")
+            fb.submit(ticket, f"builder-rich-{n}", sha)
+            fb.take(fb.ticket(task, "verifier", f"{repo}/wt-rich{n}"), f"verifier-rich-{n}", "claude-sonnet-5-5")
+            return task
+
+        # Landed: the commit that landed is the merge, not the one the builder handed in.
+        main = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        git(repo, "checkout", "-q", "-b", "build/counter")
+        cls.built = commit("src/counter.py", "def count(items):\n    # one <b> at a time\n    return len(items)\n", "Teach it to count")
+        git(repo, "checkout", "-q", main)
+        git(repo, "merge", "-q", "--no-ff", "-m", "Land the counter", "build/counter")
+        cls.merged = git(repo, "rev-parse", "HEAD").strip()
+        cls.landed = build("Rich landed counter", 1, cls.built)
+        fb.verdict(cls.landed, 1, "verifier-rich-1", "claude-sonnet-5-5", "PASS", cls.built)
+        fb.verdict(cls.landed, 2, "head-test-1", "claude-opus-5-5", "PASS", cls.built)
+        fb.land(cls.landed, commit=cls.merged)
+        # In flight: submitted, and a verifier is on it.
+        cls.active_sha = commit("src/greet.py", "print('hello')\n", "Say hello")
+        cls.active = build("Rich greeting", 2, cls.active_sha)
+        # Sent back: the refused commit is not what the task stands on any more.
+        cls.again = build("Rich second try", 3, cls.active_sha)
+        fb.verdict(cls.again, 1, "verifier-rich-3", "claude-sonnet-5-5", "FAIL", cls.active_sha)
+        ideas = [fb.cli("propose", "--project", "alpha", "--agent-id", "builder-rich-1", "--model", "claude-opus-5-5", "--title", title,
+                        "--rationale", "It <i>would</i> be simpler.", "--area", "docs", "--impact", impact)["id"]
+                 for title, impact in (("Idea one", "low"), ("Idea two", "high"))]
+        fb.cli("review-proposal", ideas[1], "--agent-id", "head-test-1", "--note", "Worth doing", "--recommendation", "bring_to_owner")
+        cls.ideas = ideas
+        super().setUpClass()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.assertTrue(wait(lambda: self.card(self.landed) and self.card(self.active), 45))
+
+    def card(self, task: str) -> dict:
+        cols = self.phone.get("/api/state")["deck"]["cols"]
+        return next(({**c, "col": k} for k, cards in cols.items() for c in cards if c["id"] == task), {})
+
+    def page(self, path: str, status: int = 200) -> str:
+        """One HTML fragment, checked for anything Pocket's Content-Security-Policy would block."""
+        st, d, h = self.phone.req("GET", path)
+        self.assertEqual((st, h["content-type"]), (status, "text/html; charset=utf-8"), d)
+        self.assertEqual(h["content-security-policy"], "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+                                                       "base-uri 'none'; form-action 'self'", "as strict as before")
+        self.assertNotRegex(d["_raw"], r"<(script|style|iframe|img|link)\b|\sstyle=|\son[a-z]+=|javascript:|https?://(?!www\.w3\.org/2000/svg)")
+        return d["_raw"]
+
+    def test_state_names_the_commit_behind_landed_and_active_work(self) -> None:
+        landed, active, again = self.card(self.landed), self.card(self.active), self.card(self.again)
+        self.assertEqual((landed["col"], landed["commit_sha"]), ("landed", self.merged))
+        self.assertEqual((active["col"], active["commit_sha"]), ("verify", self.active_sha))
+        self.assertEqual(again["commit_sha"], "", "a build that was sent back has nothing to show")
+        self.assertEqual(self.card(W.ids["queued"])["commit_sha"], "")
+        st = self.phone.get("/api/state")
+        held = {a["ticket"]["task"]: a["ticket"]["commit_sha"] for a in st["agents"] if a["ticket"]}
+        self.assertEqual(held[self.active], self.active_sha, "the verifier's row offers what it is checking")
+        self.assertEqual(held[W.ids["building"]], "")
+        self.assertTrue(all(isinstance(o["commit_sha"], str) for o in st["owner"]))
+        self.assertEqual(st["proposals"], {"open": 2, "waiting": 1})
+        for sha in [c["commit_sha"] for cards in st["deck"]["cols"].values() for c in cards if c["commit_sha"]]:
+            self.assertRegex(sha, r"^[0-9a-f]{7,40}$")
+        self.assertEqual(self.phone.get("/api/state?project=vault-secret")["proposals"], {"open": 0, "waiting": 0})
+
+    def test_diff(self) -> None:
+        for sha in (self.card(self.landed)["commit_sha"], self.merged[:9]):
+            st, d, h = self.phone.req("GET", f"/api/diff?project=alpha&sha={sha}")
+            self.assertEqual((st, h["content-type"], h["cache-control"]), (200, "application/json", "no-store"), d)
+            self.assertEqual((d["sha"], d["subject"], d["stats"]["files"], d["stats"]["ins"]), (self.merged, "Land the counter", 1, 3))
+            self.assertEqual([(f["path"], f["status"]) for f in d["files"]], [("src/counter.py", "added")])
+            self.assertEqual([ln["text"] for ln in d["files"][0]["hunks"][0]["lines"]][0], "def count(items):")
+        d = self.phone.get(f"/api/diff?sha={self.active_sha}")
+        self.assertEqual((d["subject"], d["truncated"]), ("Say hello", False), "no project named: the open one")
+        page = self.page(f"/fragment/diff?project=alpha&sha={self.merged}")
+        for want in ("Land the counter", "src/counter.py", '<b class="rx-k">def</b>', "&lt;b&gt; at a time"):
+            self.assertIn(want, page)
+
+    def test_diff_refusals(self) -> None:
+        for query, status in (("project=alpha", 400), ("project=alpha&sha=main", 400), ("project=alpha&sha=--output=x", 400),
+                              ("project=alpha&sha=HEAD~1", 400), (f"project=alpha&sha={'f' * 40}", 404), (f"project=nope&sha={self.merged}", 404),
+                              (f"project=vault-secret&sha={self.merged}", 403), (f"project=../alpha&sha={self.merged}", 404)):
+            with self.subTest(query=query):
+                st, d, _ = self.phone.req("GET", "/api/diff?" + query)
+                self.assertEqual((st, list(d)), (status, ["error"]), d)
+                self.assertNotIn(W.tmp, json.dumps(d), "no path is given away")
+                self.page("/fragment/diff?" + query, status)
+
+    def test_proposals(self) -> None:
+        d = self.phone.get("/api/proposals?project=alpha")
+        self.assertEqual((d["total"], d["matching"]), (2, 2))
+        self.assertEqual([(g["status"], [p["title"] for p in g["items"]]) for g in d["groups"]], [("OPEN", ["Idea two"]), ("NEW", ["Idea one"])])
+        self.assertEqual((d["groups"][0]["items"][0]["head_note"], d["groups"][0]["items"][0]["severity"]), ("Worth doing", "high"))
+        self.assertEqual(self.phone.get("/api/proposals?project=alpha&status=NEW&severity=low")["matching"], 1)
+        self.assertEqual(self.phone.req("GET", "/api/proposals?project=alpha&status=maybe")[0], 400)
+        self.assertEqual(self.phone.req("GET", "/api/proposals?project=vault-secret")[0], 403)
+        page = self.page("/fragment/proposals?project=alpha")
+        for want in ("Idea one", "Idea two", "Head says: bring to you", f"nyx-board decide-proposal {self.ideas[1]} --decision approve",
+                     "It &lt;i&gt;would&lt;/i&gt; be simpler."):
+            self.assertIn(want, page)
+
+    def test_sparklines(self) -> None:
+        def cpu() -> dict | None:
+            s = self.phone.get("/api/sparklines")["series"][0]
+            return s if s["current"] is not None and len(s["values"]) > 1 else None
+        self.assertTrue(wait(cpu, 45), "the vitals history grows between requests")
+        d = self.phone.get("/api/sparklines")
+        self.assertEqual([s["key"] for s in d["series"]], ["cpu", "gpu", "ram", "vram", "velocity"])
+        for s in d["series"][:4]:
+            self.assertEqual((s["lo"], s["hi"]), (0, 100))
+            self.assertTrue(all(0 <= v <= 100 for v in s["values"]), s)
+        self.assertGreater(d["series"][2]["current"], 0, "memory is in use")
+        landed = self.phone.get("/api/state")["counts"]["LANDED"]
+        self.assertEqual((d["series"][4]["total"], d["series"][4]["current"]), (landed, landed), "all of it landed just now")
+        page = self.page("/fragment/sparklines")
+        self.assertEqual(page.count("<svg"), 5)
+        self.assertIn("VITALS &amp; VELOCITY", page)
+
+    def test_the_same_door_as_everything_else(self) -> None:
+        self.assertEqual(pocket_rich.RICH_ROUTES, {f"/{kind}/{view}" for kind in ("api", "fragment") for view in ("diff", "proposals", "sparklines")})
+        query = f"?project=alpha&sha={self.merged}"
+        evil = Phone(self.port, host="evil.example")
+        evil.cookie, evil.csrf = self.phone.cookie, self.phone.csrf
+        for path in sorted(pocket_rich.RICH_ROUTES):
+            with self.subTest(path=path):
+                st, d, _ = Phone(self.port).req("GET", path + query)
+                self.assertEqual((st, d), (401, {"error": "sign in"}))
+                self.assertEqual(evil.req("GET", path + query)[0], 403, "DNS rebinding")
+                self.assertEqual(self.phone.req("GET", path + query)[0], 200)
+                self.assertEqual(self.phone.req("POST", path + query, {})[0], 404, "reading only")
+                self.cfg["allow_logins"] = ["owner@example.com"]
+                self.assertEqual(self.phone.req("GET", path + query)[0], 403)
+                self.cfg["allow_logins"] = []
+
+    def test_the_page_carries_the_look_and_the_script(self) -> None:
+        js, css = self.phone.get("/app.js")["_raw"], self.phone.get("/app.css")["_raw"]
+        self.assertEqual(js, pocket.APP_JS + pocket_rich.POCKET_RICH_JS)
+        self.assertEqual(css, pocket.APP_CSS + pocket_rich.POCKET_RICH_CSS)
+        for asset in (js, css):
+            self.assertNotRegex(asset, r"https?://|@import|url\(")
+        used = set(re.findall(r"NyxRich\.panel\('(/[a-z/]+)", pocket.APP_JS))
+        self.assertEqual(used, {"/fragment/sparklines", "/fragment/proposals"})
+        self.assertIn("NyxRich.diff(", pocket.APP_JS)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_page_itself_opens_a_diff_and_the_proposals(self) -> None:
+        app, runner = os.path.join(W.tmp, "served-app.js"), os.path.join(W.tmp, "page-runner.js")
+        put(app, self.phone.get("/app.js")["_raw"])
+        put(runner, PAGE_RUNNER)
+        r = subprocess.run(["node", runner, app, f"http://127.0.0.1:{self.port}", self.phone.cookie, self.landed],
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        seen = json.loads(r.stdout)
+        self.assertEqual(seen["nav"], ["Now" + self.owner_badge(), "Agents", "Messages", "Queue", "Proposals 1"])
+        self.assertIn("Landed per day", seen["now"])
+        for want in (self.landed, "Land the counter", "src/counter.py", "def count(items):"):
+            self.assertIn(want, seen["diff"])
+        self.assertTrue(seen["kept"], "the three-second refresh leaves an open diff alone")
+        self.assertEqual(seen["scroll"], [True, 321], "any other redraw keeps the place in it")
+        self.assertTrue(seen["closed"])
+        self.assertEqual((seen["selection"], seen["moved"]), (True, True), "selected text is not taken away either")
+        self.assertIn("Idea two", seen["proposals"])
+        self.assertEqual(sum(p.startswith("/fragment/diff") for p in seen["asked"]), 1, "a commit never changes: read once")
+
+    def owner_badge(self) -> str:
+        n = len(self.phone.get("/api/state")["owner"])
+        return f" {n}" if n else ""
 
 
 if __name__ == "__main__":

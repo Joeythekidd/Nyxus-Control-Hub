@@ -8,6 +8,10 @@ Every test runs inside tests/cockpit_env.World: a throwaway nyxus-board
 private XDG folders, and stand-ins for hyprctl / gh / notify-send. The
 first test asserts that isolation before anything else is trusted.
 
+The cockpit asks the same `nyx-board` the temporary board runs on: the
+engine bundled in this repo. What another copy on PATH can or cannot do
+never decides a result here.
+
 Nothing is silenced: a failing child process's stderr is part of the
 failure message.
 """
@@ -17,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -24,10 +29,12 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from cockpit_env import ROOT, World, WorldProxy, git, put  # noqa: E402
+from fakeboard import CLI  # noqa: E402
 
 W = WorldProxy()
 
@@ -43,7 +50,7 @@ LIVE = os.path.realpath(os.path.expanduser("~/.nyxus/control"))
 
 
 def setUpModule() -> None:
-    W.open()
+    W.open({"NYXUS_BOARD32_CLI": CLI})
 
 
 def tearDownModule() -> None:
@@ -528,7 +535,8 @@ class T30_OwnerActions(unittest.TestCase):
     def test_3_root_run_helper_verifies_dry_runs_and_needs_the_word(self) -> None:
         script = W.fb.write_root_script(os.path.join(W.tmp, "helper.sh"), "helper")
         import hashlib
-        sha = hashlib.sha256(open(script, "rb").read()).hexdigest()
+        with open(script, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
         fake_sudo = put(os.path.join(W.tmp, "bin", "fake-sudo"), '#!/bin/sh\necho "SUDO-CALLED $*"\nexec "$@"\n', 0o755)
         env = dict(W.env, NYXUS_BOARD32_SUDO=fake_sudo)
         helper = os.path.join(ROOT, "bin", "nyxus-root-run")
@@ -1019,7 +1027,8 @@ class T70_UsageAndStatusline(unittest.TestCase):
         want = (1000 * 4 + 2000 * 5 + 50000 * 0.20 + 500 * 20) / 1e6
         self.assertAlmostEqual(main["5h"]["usd"], want, places=9)
         self.assertAlmostEqual(ultra["5h"]["usd"], 2 * (1000 * 8 + 2000 * 10 + 50000 * 0.20 + 500 * 40) / 1e6, places=9)
-        raw = open(st.path).read()
+        with open(st.path) as f:
+            raw = f.read()
         self.assertNotIn("SECRET-TEXT", raw, "message text was kept")
         self.assertFalse(st.refresh(self.now), "nothing changed, nothing to re-read")
         # appended lines are picked up without re-counting the old ones
@@ -1107,7 +1116,10 @@ class T70_UsageAndStatusline(unittest.TestCase):
             rig.close()
 
     def test_usage_code_touches_no_credentials_and_no_network(self) -> None:
-        src = open(os.path.join(ROOT, "nyxus_board32", "usage.py")).read() + open(os.path.join(ROOT, "bin", "nyxus-statusline")).read()
+        src = ""
+        for path in (("nyxus_board32", "usage.py"), ("bin", "nyxus-statusline")):
+            with open(os.path.join(ROOT, *path)) as f:
+                src += f.read()
         for bad in ("urllib", "http.client", "requests", "socket", ".credentials", "oauth_token", "access_token", "api_key",
                     "ANTHROPIC_API_KEY", "auth.json"):
             self.assertNotIn(bad, src, f"usage code mentions {bad}")
@@ -1355,22 +1367,79 @@ class T90_DeckAndScene(unittest.TestCase):
             rig.keys("right", "\r")
             self.assertIsInstance(rig.ck.sheet, sheets.TaskSheet)
             rig.keys("\x1b")
-            rig.click("fable ▶")
-            self.assertIsInstance(rig.ck.sheet, sheets.LaneSheet)
-            lane_screen = rig.screen()
-            self.assertIn("Pause the fable lane?", lane_screen)
-            if rig.ck._deck.get("engine"):
-                self.assertIn("[Enter] Pause lane", lane_screen)
-            else:
-                self.assertIn("Queue Deck engine", lane_screen)
-            rig.keys("\x1b")
             rig.keys("D")
             self.assertEqual(rig.ck.tab, "all")
-            self.assertEqual(actions.lane_args("p", "fable", True, "why"),
-                             ["queue", "pause", "--project", "p", "--lane", "fable", "--owner", "--reason", "why"])
-            self.assertEqual(actions.priority_args("T-4", 1), ["queue", "priority", "T-4", "1", "--owner"])
         finally:
             rig.close()
+
+    def test_lane_pause_asks_the_owner_and_escape_changes_nothing(self) -> None:
+        self.assertEqual(actions.lane_args("p", "fable", True, "why"),
+                         ["queue", "pause", "--project", "p", "--lane", "fable", "--owner", "--reason", "why"])
+        self.assertEqual(actions.lane_args("p", "fable", False, "why"),
+                         ["queue", "resume", "--project", "p", "--lane", "fable", "--owner"])
+        self.assertEqual(actions.priority_args("T-4", 1), ["queue", "priority", "T-4", "1", "--owner"])
+        lanes = lambda: {l["lane"]: l["paused"] for l in W.fb.cli("queue", "show", "--project", "alpha", "--all")["lanes"]}
+        self.assertIs(lanes()["fable"], False)
+        rig = Rig()
+        try:
+            rig.click("[Stage Queue")
+            self.assertTrue(rig.ck._deck["engine"], "the bundled engine ships the Queue Deck: lane controls must be live")
+            self.assertNotIn("engine not on this board yet", rig.screen())
+            rig.click("fable ▶")
+            self.assertIsInstance(rig.ck.sheet, sheets.LaneSheet)
+            s = rig.screen()
+            for needle in ("LANE FABLE", "Pause the fable lane?", "Work already in flight carries on.",
+                           "[Enter] Pause lane", "[Esc] Cancel"):
+                self.assertIn(needle, s)
+            self.assertNotIn("does not have the Queue Deck engine", s)
+            # Enter does not pause anything by itself: it opens the Owner check, which names the exact command.
+            rig.keys("\r")
+            self.assertIsInstance(rig.ck.sheet, sheets.OwnerSheet)
+            s = rig.screen()
+            self.assertIn("PAUSE LANE FABLE", s)
+            self.assertIn("nyx-board queue pause --project alpha --lane fable --owner", s)
+            self.assertIn("one-time code", s)
+            self.assertIsNone(rig.ck.sheet.run, "the board was asked before the Owner confirmed")
+            rig.keys("\x1b")
+            self.assertIsNone(rig.ck.sheet)
+            # Backing out at the code leaves the lane open too.
+            rig.click("fable ▶")
+            rig.keys("\r")
+            sheet = rig.owner_sheet(cancel_at_code=True)
+            self.assertFalse(sheet.run.ok)
+            self.assertIs(lanes()["fable"], False, "cancelling the Owner check paused the lane")
+            self.assertIn("fable ▶", rig.screen())
+        finally:
+            rig.close()
+
+    def test_a_board_without_the_queue_deck_says_so_and_offers_no_lane_button(self) -> None:
+        """An older nyx-board has no `queue` command. The deck still draws, from tasks and tickets."""
+        old = put(os.path.join(W.tmp, "bin", "nyx-board-old"),
+                  "#!/bin/sh\n# Every command of the real nyx-board, except the Queue Deck's.\n"
+                  'case " $* " in *" queue "*)\n'
+                  "  echo \"nyx-board: error: argument command: invalid choice: 'queue'\" >&2; exit 2;;\nesac\n"
+                  f'exec {shlex.quote(CLI)} "$@"\n', 0o755)
+        with mock.patch.dict(os.environ, {"NYXUS_BOARD32_CLI": old}):
+            rig = Rig()
+            try:
+                self.assertEqual(rig.board.cli, old)
+                rig.click("[Stage Queue")
+                self.assertFalse(rig.ck._deck["engine"])
+                s = rig.screen()
+                self.assertIn("engine not on this board yet", s)
+                self.assertIn("Alpha queued docs", s)
+                rig.click("fable ▶")
+                self.assertIsInstance(rig.ck.sheet, sheets.LaneSheet)
+                s = rig.screen()
+                self.assertIn("This board does not have the Queue Deck engine yet", s)
+                self.assertIn("[Esc] Close", s)
+                self.assertNotIn("[Enter] Pause lane", s)
+                rig.keys("\r")
+                self.assertIsInstance(rig.ck.sheet, sheets.LaneSheet, "Enter offered a pause this board cannot do")
+                rig.keys("\x1b")
+                self.assertIsNone(rig.ck.sheet)
+            finally:
+                rig.close()
 
     def test_mission_scene_figures_and_eta(self) -> None:
         from nyxus_board32.scenes import Context, SceneManager

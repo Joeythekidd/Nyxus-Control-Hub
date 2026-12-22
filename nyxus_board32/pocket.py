@@ -6,7 +6,8 @@
 
 A small web app served by this machine. It is a companion to the desktop
 board, with the most-used controls: what is waiting on you, the agents and
-their health, the message board, the Stage Queue.
+their health, the message board, the Stage Queue. The commit diffs, proposal
+cards and vitals curves in it come from pocket_rich.py.
 
 How it is kept private
 
@@ -14,8 +15,14 @@ How it is kept private
     itself. You put it on your tailnet yourself with `tailscale serve`
     (HTTPS, only your own devices); docs/COCKPIT-V2.md has the one command.
   * Nothing works without the PIN you chose at --pocket-setup. Five wrong
-    PINs lock sign-in for five minutes, then longer each time.
-  * Optionally only the Tailscale accounts you list may use it at all.
+    PINs lock out the device that typed them for five minutes, then longer
+    each time. Somebody else's guesses do not lock out your phone.
+  * Optionally only the Tailscale accounts you list may use it at all. The
+    account name is believed only from tailscaled itself: on Linux the
+    program at the other end of the connection has to run as root
+    (`proxy_user` in the settings file). macOS cannot tell programs apart
+    this way, so there a program on this machine could claim a name; it
+    would still need the PIN.
   * It refuses to start without a PIN. There is no open mode.
 
 What it can and cannot do
@@ -29,7 +36,8 @@ What it can and cannot do
     board's own tmux server, so an agent started from the phone keeps
     running with no window and the desktop board can Attach to it later.
   * Staged root scripts can be read. They can never be run from here, and
-    no decision on them can be recorded from here.
+    no decision on them can be recorded from here. The same goes for commit
+    diffs and agent proposals: reading only.
   * Private locked projects appear by name only.
   * Unlock-token strings are never sent to the phone.
 
@@ -40,15 +48,19 @@ Every action taken through it is written to
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import hmac
 import http.server
+import ipaddress
 import json
 import os
+import pwd
 import re
 import secrets
 import shlex
+import socket
 import struct
 import subprocess
 import sys
@@ -57,10 +69,10 @@ import time
 import zlib
 from urllib.parse import parse_qs, urlsplit
 
-from . import actions, agents, autoproject, notify, usage as U
+from . import actions, agents, autoproject, notify, pocket_rich, usage as U
 from .board import Board
 from .projects import config_dir, path_locked, state_dir
-from .textutil import clean
+from .textutil import clean, parse_ts
 
 DEFAULT_LISTEN = "127.0.0.1:8377"
 COOKIE = "nyxus_pocket"
@@ -68,6 +80,11 @@ CHANNELS = ("owner", "board", "handoff", "alert")
 TTLS = ("10m", "30m", "1h", "2h", "4h")
 MAX_BODY = 16_384
 LOCK_BASE, LOCK_MAX, TRIES = 300.0, 3600.0, 5
+ALL_TRIES = 4 * TRIES       # wrong PINs from all unknown devices together before they all wait
+IDLE = 60.0                 # a connection that says nothing for this long is closed
+KNOWN_FOR = 90 * 86_400     # how long a phone keeps its cookie. The sign-in itself ends after session_hours; what is left
+                            # only shows that this device has signed in before
+PROXY_USER = "root"         # the account tailscaled runs as
 ALLOW_DEFAULT = {"messages": True, "agents": False, "owner": False}
 ALLOW_WORDS = {"messages": "write messages as Owner", "agents": "start, nudge and stop agents",
                "owner": "release held tasks, mint unlock tokens, pause lanes"}
@@ -80,13 +97,14 @@ def config_path() -> str:
 
 def load_config(path: str | None = None) -> dict:
     cfg = {"pin": None, "listen": DEFAULT_LISTEN, "allow": dict(ALLOW_DEFAULT), "allow_logins": [], "hosts": [],
-           "session_hours": 12}
+           "session_hours": 12, "proxy_user": "any"}
     try:
         with open(path or config_path()) as f:
             raw = json.load(f)
     except (OSError, ValueError):
         return cfg
     if isinstance(raw, dict):
+        cfg["proxy_user"] = str(raw.get("proxy_user") or PROXY_USER)    # a server never runs without this file: the PIN is in it
         if isinstance(raw.get("pin"), dict):
             cfg["pin"] = raw["pin"]
         if isinstance(raw.get("listen"), str):
@@ -113,7 +131,7 @@ def save_config(cfg: dict, path: str | None = None) -> None:
 
 def hash_pin(pin: str, salt: bytes | None = None) -> dict:
     salt = salt or secrets.token_bytes(16)
-    digest = hashlib.scrypt(pin.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    digest = hashlib.scrypt(pin.encode(errors="replace"), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
     return {"scrypt": digest.hex(), "salt": salt.hex()}
 
 
@@ -143,56 +161,162 @@ def listen_problem(listen: str) -> str:
     return ""
 
 
-def host_ok(host: str, extra: list[str]) -> bool:
-    """Only answer to the names this server is known by (stops a web page elsewhere from talking to it)."""
+def _host_name(host: str) -> str:
     name = host.strip().lower()
-    name = name[1:name.index("]")] if name.startswith("[") and "]" in name else name.rsplit(":", 1)[0] if ":" in name else name
-    return name in ("localhost", "127.0.0.1", "::1") or name.endswith(".ts.net") or name in extra
+    return name[1:name.index("]")] if name.startswith("[") and "]" in name else name.rsplit(":", 1)[0] if ":" in name else name
+
+
+def host_ok(host: str, extra: list[str]) -> bool:
+    """Only answer to the names this server is known by (stops a web page elsewhere from talking to it).
+
+    Any tailnet name will do until the settings list this machine's own under `hosts`; then only that one does.
+    """
+    name = _host_name(host)
+    if name in ("localhost", "127.0.0.1", "::1") or name in extra:
+        return True
+    return name.endswith(".ts.net") and not any(h.endswith(".ts.net") for h in extra)
+
+
+def origin_ok(origin: str, host: str, scheme: str, extra: list[str]) -> bool:
+    """Did the page that sent this request come from this server: the same name and port as the request itself, and the
+    same scheme when the proxy in front says which one it was?
+
+    Another machine on a tailnet is another site. A name listed under `hosts` in the settings counts as this server.
+    """
+    usual = {"http": 80, "https": 443}
+    try:
+        o = urlsplit(origin.strip().lower())
+        me = urlsplit(f"{scheme if scheme in usual else o.scheme}://{host.strip().lower()}")
+        if o.scheme not in usual or not o.hostname or o.username is not None or o.path or o.query or o.fragment:
+            return False
+        return o.hostname in extra or \
+            (o.scheme, o.hostname, o.port or usual[o.scheme]) == (me.scheme, me.hostname, me.port or usual[me.scheme])
+    except ValueError:
+        return False
+
+
+def _connected_uid(client: tuple, server: tuple) -> int | None:
+    """Which user's program is at the other end of this loopback connection (Linux). None: it cannot be told."""
+    def end(addr: tuple) -> str:
+        raw = socket.inet_pton(socket.AF_INET6 if ":" in addr[0] else socket.AF_INET, addr[0])
+        words = [int.from_bytes(raw[i:i + 4], sys.byteorder) for i in range(0, len(raw), 4)]
+        return "".join(f"{w:08X}" for w in words) + f":{addr[1]:04X}"
+    try:
+        want = [end(client), end(server)]
+        with open("/proc/net/tcp6" if ":" in client[0] else "/proc/net/tcp") as f:
+            for line in f:
+                row = line.split()
+                # "01" is an open connection. One already closed by its program is listed under user 0, which would
+                # let anybody pass for root by hanging up early.
+                if row[1:3] == want and row[3] == "01" and row[9] != "0":
+                    return int(row[7])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def from_proxy(client: tuple, server: tuple, user: str) -> bool:
+    """May this connection say who is on the other side of it (the Tailscale-… and X-Forwarded-… headers)?
+
+    Everything reaches this server over loopback, so the address proves nothing: a program on this machine, an agent
+    included, can send the same headers. On Linux the kernel says whose program it is, and that has to be tailscaled's.
+    """
+    try:
+        if not ipaddress.ip_address(client[0]).is_loopback:
+            return False
+    except ValueError:
+        return False
+    if user == "any" or not sys.platform.startswith("linux"):
+        return True
+    try:
+        uid = int(user) if user.isdigit() else pwd.getpwnam(user).pw_uid
+    except KeyError:
+        return False
+    return _connected_uid(client, server) == uid
 
 
 # ── sign-in ──────────────────────────────────────────────────────────
+class Tries:
+    """Wrong PINs from one place. After `allowed` of them it has to wait, longer each time."""
+
+    def __init__(self, allowed: int):
+        self.allowed, self.fails, self.locks, self.until, self.last = allowed, 0, 0, 0.0, 0.0
+
+    def stale(self, now: float) -> bool:
+        return now - max(self.last, self.until) > LOCK_MAX
+
+    def wrong(self, now: float) -> bool:
+        """Count one. True when that was one too many."""
+        if self.stale(now):
+            self.fails = self.locks = 0
+        self.fails, self.last = self.fails + 1, now
+        if self.fails < self.allowed:
+            return False
+        self.fails, self.locks = 0, self.locks + 1
+        self.until = now + min(LOCK_MAX, LOCK_BASE * 2 ** min(self.locks - 1, 16))
+        return True
+
+
 class Gate:
-    """PIN sign-in, sessions, and the lock after wrong PINs."""
+    """PIN sign-in, sessions, and the wait after wrong PINs.
+
+    Wrong PINs count against the device they came from, so a stranger who keeps guessing does not lock the Owner out.
+    Devices that never signed in here also share one larger allowance: a program that pretends to be many devices
+    gets no more guesses out of it. A device that has signed in before (its cookie proves it, also after a restart)
+    is not held up by that one.
+    """
 
     def __init__(self, cfg: dict, clock=time.monotonic):
         self.cfg, self.clock = cfg, clock
         self.sessions: dict[str, dict] = {}
-        self.fails = 0
-        self.locks = 0
-        self.locked_until = 0.0
+        self.tries: dict[str, Tries] = {}
+        self.strangers = Tries(ALL_TRIES)
         self.lock = threading.Lock()
 
-    def locked_for(self) -> float:
-        return max(0.0, self.locked_until - self.clock())
+    def _mark(self, part: str) -> str:
+        """What makes a cookie one of ours: only this server, with this PIN, could have written it."""
+        key = str((self.cfg.get("pin") or {}).get("scrypt") or "")
+        return hmac.new(key.encode(), b"pocket device " + part.encode(errors="replace"), hashlib.sha256).hexdigest()[:32]
 
-    def sign_in(self, pin: str) -> tuple[str | None, str]:
-        """(session token, error)."""
+    def device(self, token: str | None) -> str:
+        """A name for the device that holds this cookie, or "" if it never signed in here."""
+        part, _, mark = (token or "").partition(".")
+        ok = bool(part and self.cfg.get("pin")) and hmac.compare_digest(mark.encode(errors="replace"), self._mark(part).encode())
+        return "device " + part if ok else ""
+
+    def locked_for(self, client: str = "", token: str | None = None) -> float:
+        device = self.device(token)
+        t = self.tries.get(device or client)
+        until = max(t.until if t else 0.0, 0.0 if device else self.strangers.until)
+        return max(0.0, until - self.clock())
+
+    def sign_in(self, pin: str, client: str = "", token: str | None = None) -> tuple[str | None, str]:
+        """(session token, error). `client` is where the request came from, `token` the cookie it already had."""
         with self.lock:
-            wait = self.locked_for()
+            now, device = self.clock(), self.device(token)
+            wait = self.locked_for(client, token)
             if wait > 0:
                 return None, f"too many wrong PINs: locked for {int(wait // 60) + 1} more min"
             if not check_pin(pin, self.cfg.get("pin")):
-                self.fails += 1
-                if self.fails >= TRIES:
-                    self.fails = 0
-                    self.locks += 1
-                    self.locked_until = self.clock() + min(LOCK_MAX, LOCK_BASE * 2 ** (self.locks - 1))
-                    return None, "too many wrong PINs: sign-in is locked for a while"
-                return None, "wrong PIN"
-            self.fails = self.locks = 0
-            token = secrets.token_urlsafe(32)
-            self.sessions[token] = {"csrf": secrets.token_urlsafe(24), "at": self.clock(), "seen": self.clock()}
-            return token, ""
+                self.tries = {k: t for k, t in self.tries.items() if not t.stale(now)}
+                over = self.tries.setdefault(device or client, Tries(TRIES)).wrong(now)
+                if not device:
+                    over = self.strangers.wrong(now) or over
+                return None, "too many wrong PINs: sign-in is locked for a while" if over else "wrong PIN"
+            self.tries.pop(device or client, None)
+            part = secrets.token_urlsafe(32)
+            new = f"{part}.{self._mark(part)}"
+            self.sessions[new] = {"csrf": secrets.token_urlsafe(24), "at": now, "project": ""}
+            return new, ""
 
     def session(self, token: str | None) -> dict | None:
         with self.lock:
             s = self.sessions.get(token or "")
             if not s:
                 return None
-            if self.clock() - s["seen"] > float(self.cfg.get("session_hours") or 12) * 3600:
+            if self.clock() - s["at"] > float(self.cfg.get("session_hours") or 12) * 3600:
                 self.sessions.pop(token, None)
                 return None
-            s["seen"] = self.clock()
             return s
 
     def sign_out(self, token: str | None) -> None:
@@ -201,6 +325,41 @@ class Gate:
 
 
 # ── the board, with no screen ────────────────────────────────────────
+def task_commits(tasks, tickets) -> dict[str, str]:
+    """Task id → the commit to look at for it, from the board's own rows; tasks without one are left out.
+
+    A landed task has the commit that landed. One still in flight has what its
+    builder submitted in the current cycle: after a failed check there is
+    nothing to show again until the next build is handed in.
+    """
+    out: dict[str, str] = {}
+    cycles: dict = {}
+    for t in tasks if isinstance(tasks, list) else []:
+        if not isinstance(t, dict):
+            continue
+        if t.get("state") != "LANDED":
+            cycles[t.get("id")] = int(t.get("cycle_number") or 1)
+        elif sha := pocket_rich.valid_sha(t.get("landed_commit_sha")):
+            out[str(t.get("id"))] = sha
+    built = [k for k in tickets if isinstance(k, dict) and k.get("role") == "builder"] if isinstance(tickets, list) else []
+    for k in sorted(built, key=lambda k: parse_ts(k.get("updated_at")) or 0.0):     # the last one submitted wins
+        sha = pocket_rich.valid_sha(k.get("commit_sha"))
+        if sha and cycles.get(k.get("task_id")) == int(k.get("cycle_number") or 1):
+            out[str(k["task_id"])] = sha
+    return out
+
+
+class PhoneBoard(Board):
+    """The same read-only board, keeping two things the desktop panels do not show: commits and open proposals."""
+
+    def _digest(self, project, boot, tickets, tasks, *rest) -> dict:
+        snap = super()._digest(project, boot, tickets, tasks, *rest)
+        ideas = [p for p in boot.get("open_proposals") or [] if isinstance(p, dict)]
+        snap["commits"] = task_commits(tasks, tickets)
+        snap["proposals"] = {"open": len(ideas), "waiting": sum(p.get("status") == "HEAD_REVIEWED" for p in ideas)}
+        return snap
+
+
 class Desk:
     """A cockpit that draws nothing: the same data and the same rules, read by the phone."""
 
@@ -208,10 +367,11 @@ class Desk:
         from .cockpit import Cockpit
         from .vitals import Vitals
         self.args = argparse.Namespace(project=project, role="", view="mission")
-        self.board = Board(project, note=note)
+        self.board = PhoneBoard(project, note=note)
         self.canvas = None
         self.vitals = Vitals()
         self.lock = threading.RLock()
+        self.turn = threading.RLock()       # held while one request looks at, or acts on, its own project
         self.ck = Cockpit(self)
         self._stop = threading.Event()
         self._pump = threading.Thread(target=self._loop, name="pocket-desk", daemon=True)
@@ -237,6 +397,27 @@ class Desk:
                     pass
 
     # ── reading ──────────────────────────────────────────────────────
+    @contextlib.contextmanager
+    def on(self, name: str):
+        """This desk pointed at one project, for as long as the block runs. Yields "" or why that cannot be.
+
+        The board under it shows one project at a time, and two phones (or two tabs) may be looking at two. So a
+        request always says which project it means, and no other request can change it halfway.
+        """
+        with self.turn:
+            why = self.select(name) if name else "say which project"
+            with self.lock:
+                self.ck._sync(time.time())      # its agents and what waits on the Owner, not the last project's
+                p = self.ck.project
+                if not why and (p is None or p.name != name):
+                    why = "that project went away: try again"
+            yield why
+
+    def current(self) -> str:
+        """The project on the desk now: where a phone starts that has not opened one yet."""
+        with self.lock:
+            return self.ck.project.name if self.ck.project else ""
+
     def select(self, name: str, settle: float = 5.0) -> str:
         """Point the desk at a project, and wait (briefly) until the board has fetched it,
         so the phone never shows one project's name over another project's data."""
@@ -273,6 +454,7 @@ class Desk:
             src = (ck.usage.snap.get("sources") or {})
             d = deck(snap, now) if snap.get("tasks") is not None else {"cols": {}, "lanes": [], "paused": {}, "engine": False}
             eta = ck._eta(snap, now)
+            commits = snap.get("commits") or {}         # every "commit_sha" below: something /api/diff can open, or ""
             out = {
                 "now": now, "allow": allow, "tmux": bool(agents.tmux_bin()),
                 "project": {"name": p.name if p else "", "id": (p.board_id if p else "") or "", "locked": bool(p and p.locked),
@@ -284,8 +466,9 @@ class Desk:
                 "head": {k: head.get(k) for k in ("agent", "model", "status", "expires", "heartbeat")} if head else None,
                 "counts": snap.get("counts") or {}, "eta": eta[0] if eta else None,
                 "owner": [{"id": o["id"], "kind": o["kind"], "level": o["level"], "title": o["title"],
-                           "body": o["body"], "task": o.get("task") or ""} for o in ck.oq],
-                "agents": [self._agent(r, p) for r in ck.rows] if p and not p.locked else [],
+                           "body": o["body"], "task": o.get("task") or "",
+                           "commit_sha": commits.get(o.get("task"), "")} for o in ck.oq],
+                "agents": [self._agent(r, p, commits) for r in ck.rows] if p and not p.locked else [],
                 "alerts": {"total": (snap.get("alerts") or {}).get("total", 0),
                            "top": [{"sev": a["sev"], "summary": a["summary"], "ts": a["ts"]}
                                    for a in ((snap.get("alerts") or {}).get("top") or [])[:12]]},
@@ -299,15 +482,17 @@ class Desk:
                             for b in notify.budget_state(ck.usage.snap, ck.notifier.cfg)],
                 "deck": {"engine": bool(d.get("engine")), "lanes": d.get("lanes") or [], "paused": sorted(d.get("paused") or {}),
                          "cols": {k: [{"id": c["id"], "title": c["title"], "lane": c["lane"], "priority": c["priority"],
-                                       "sub": c["sub"], "ready": bool(c.get("ready")), "waiting": c.get("waiting") or []}
+                                       "sub": c["sub"], "ready": bool(c.get("ready")), "waiting": c.get("waiting") or [],
+                                       "commit_sha": commits.get(c["id"], "")}
                                       for c in cards[:40]] for k, cards in (d.get("cols") or {}).items()}},
                 "roots": [{"id": s["id"], "status": s["status"], "summary": s["summary"], "task": s["task"]}
                           for s in snap.get("root_scripts") or []][:10],
+                "proposals": snap.get("proposals") or {"open": 0, "waiting": 0},
                 "catalog": self._catalog(p) if p and not p.locked and allow.get("agents") else [],
             }
             return out
 
-    def _agent(self, r: dict, p) -> dict:
+    def _agent(self, r: dict, p, commits: dict) -> dict:
         s, t, hl = r["session"], r["ticket"], r["health"] or {}
         role = (s or {}).get("role") or r["short"]
         tm = bool(s and s.get("tmux") and s.get("running") and s["tmux"] in self.ck.tracker.tmux)
@@ -316,7 +501,7 @@ class Desk:
                 "working": hl.get("working") or "", "tmux": tm, "detached": self.ck.tracker.detached(p.name, role),
                 "ctx": (r.get("ctx") or {}).get("context_pct"),
                 "ticket": {"id": t["id"], "task": t["task"], "title": t["title"], "status": t["status"],
-                           "agent": t["agent"]} if t else None}
+                           "agent": t["agent"], "commit_sha": commits.get(t["task"], "")} if t else None}
 
     def _catalog(self, p) -> list[dict]:
         out = []
@@ -465,6 +650,10 @@ class Pocket:
         self.runs: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.audit_path = audit_path or os.path.join(state_dir(), "pocket-audit.log")
+        self.rich = pocket_rich.context_for(desk)       # diffs, proposals, sparklines; keeps the vitals history
+
+    def close(self) -> None:
+        self.rich.close()
 
     def audit(self, who: str, action: str, detail: str, ok: bool) -> None:
         try:
@@ -477,8 +666,9 @@ class Pocket:
             pass
 
     # Owner commands: start → (code shown, Owner types it) → done
-    def owner_start(self, kind: str, d: dict, who: str) -> dict:
-        args, need, err = self.desk.owner_args(kind, d)
+    def owner_start(self, kind: str, d: dict, who: str, project: str) -> dict:
+        with self.desk.on(project) as why:
+            args, need, err = (None, "", why) if why else self.desk.owner_args(kind, d)
         if not args:
             return {"ok": False, "error": err}
         if not self.cfg["allow"].get(need):
@@ -539,6 +729,7 @@ def make_handler(pk: Pocket):
         server_version = "nyxus-pocket"
         sys_version = ""
         protocol_version = "HTTP/1.1"
+        timeout = IDLE
 
         def log_message(self, *a) -> None:
             pass
@@ -556,23 +747,51 @@ def make_handler(pk: Pocket):
                              "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
         def _json(self, obj: dict, code: int = 200, extra: dict | None = None) -> None:
             self._send(code, json.dumps(obj).encode(), "application/json", extra)
 
+        def _proxied(self, name: str) -> str:
+            """A header only tailscaled may set, or "". Said twice, or by some other program, it counts for nothing."""
+            said = self.headers.get_all(name) or []
+            if len(said) != 1 or not from_proxy(self.client_address, self.connection.getsockname(), str(cfg.get("proxy_user") or PROXY_USER)):
+                return ""
+            return said[0].strip()
+
+        def _login(self) -> str:
+            return self._proxied("Tailscale-User-Login").lower()
+
         def _who(self) -> str:
-            return (self.headers.get("Tailscale-User-Login") or "").strip().lower() or self.client_address[0]
+            return self._login() or self.client_address[0]
+
+        def _client(self) -> str:
+            """Where this request comes from, for counting wrong PINs: the phone's own address when tailscaled gives it."""
+            try:
+                return str(ipaddress.ip_address(self._proxied("X-Forwarded-For").rsplit(",", 1)[-1].strip()))
+            except ValueError:
+                return self._who()
 
         def _refused(self) -> str:
             """Why this request is not even looked at, or ""."""
-            if not host_ok(self.headers.get("Host") or "", cfg["hosts"]):
+            if len(self.headers.get_all("Host") or []) != 1 or not host_ok(self.headers["Host"], cfg["hosts"]):
                 return "unknown host"
-            logins = cfg["allow_logins"]
-            if logins and (self.headers.get("Tailscale-User-Login") or "").strip().lower() not in logins:
+            if cfg["allow_logins"] and self._login() not in cfg["allow_logins"]:
+                if self.headers.get("Tailscale-User-Login") and not self._login():
+                    return "the account name did not come from tailscaled (proxy_user in the settings)"
                 return "this Tailscale account is not on the list"
             return ""
+
+        def _length(self) -> int | None:
+            """How long the body is. None: that is not said plainly, and whoever forwards requests to this server may
+            read it differently from how it is read here."""
+            said = self.headers.get_all("Content-Length") or ["0"]
+            if self.headers.defects or "Transfer-Encoding" in self.headers or len(said) != 1 or not re.fullmatch("[0-9]{1,9}", said[0].strip()):
+                return None
+            return int(said[0])
 
         def _cookie(self) -> str | None:
             for part in (self.headers.get("Cookie") or "").split(";"):
@@ -586,30 +805,35 @@ def make_handler(pk: Pocket):
 
         def _body(self) -> dict | None:
             """Read the whole body first, whatever is decided next, so a kept-alive
-            connection never mistakes a leftover body for the next request."""
-            try:
-                n = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
+            connection never mistakes a leftover body for the next request. What
+            cannot be read whole ends the connection."""
+            n = self._length()
+            if n is None or n > MAX_BODY:
                 self.close_connection = True
                 return None
-            if n < 0 or n > MAX_BODY:
+            raw = self.rfile.read(n)
+            if len(raw) < n:
                 self.close_connection = True
                 return None
             try:
-                d = json.loads(self.rfile.read(n) or b"{}")
-            except ValueError:
+                d = json.loads(raw or b"{}")
+            except (ValueError, RecursionError):
                 return None
             return d if isinstance(d, dict) else None
 
         # ── GET ─────────────────────────────────────────────────────
         def do_GET(self) -> None:  # noqa: N802
+            if self._length() != 0:         # nothing here takes a body with a GET: left unread, it would be the next request
+                self.close_connection = True
+                return self._json({"error": "a GET request has no body here"}, 400)
             why = self._refused()
             if why:
                 return self._json({"error": why}, 403)
             u = urlsplit(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
-            static = {"/": (PAGE, "text/html; charset=utf-8"), "/app.js": (APP_JS, "text/javascript; charset=utf-8"),
-                      "/app.css": (APP_CSS, "text/css; charset=utf-8"),
+            static = {"/": (PAGE, "text/html; charset=utf-8"),
+                      "/app.js": (APP_JS + pocket_rich.POCKET_RICH_JS, "text/javascript; charset=utf-8"),
+                      "/app.css": (APP_CSS + pocket_rich.POCKET_RICH_CSS, "text/css; charset=utf-8"),
                       "/manifest.webmanifest": (MANIFEST, "application/manifest+json"),
                       "/icon.png": (icon_png(180), "image/png"), "/icon-512.png": (icon_png(512), "image/png")}
             if u.path in static:
@@ -617,19 +841,29 @@ def make_handler(pk: Pocket):
                 return self._send(200, body if isinstance(body, bytes) else body.encode(), ctype)
             if u.path == "/api/session":
                 s = self._session()
-                return self._json({"signed_in": bool(s), "csrf": s["csrf"] if s else "", "locked": int(gate.locked_for())})
+                return self._json({"signed_in": bool(s), "csrf": s["csrf"] if s else "",
+                                   "locked": int(gate.locked_for(self._client(), self._cookie()))})
             s = self._session()
             if not s:
                 return self._json({"error": "sign in"}, 401)
-            if u.path == "/api/state":
-                if q.get("project"):
-                    desk.select(q["project"])
-                return self._json(desk.state(cfg["allow"]))
-            if u.path == "/api/feed":
-                return self._json({"messages": desk.feed(q.get("tab") or "all")})
-            if u.path == "/api/root":
-                r = desk.root(q.get("id") or "")
-                return self._json(r, 200) if r else self._json({"error": "no such script"}, 404)
+            name = q["project"] = q.get("project") or s["project"]
+            if u.path in pocket_rich.RICH_ROUTES and not (name and u.path.endswith("/sparklines")):
+                # only ever after the session check above. These find the project by its name; the sparklines read the desk's.
+                return self._send(*pocket_rich.handle_rich_route(u.path, q, pk.rich))
+            name = name or desk.current()
+            with desk.on(name) as why:
+                if why and name:
+                    return self._json({"error": why}, 404)
+                if u.path == "/api/state":
+                    s["project"] = name
+                    return self._json(desk.state(cfg["allow"]))
+                if u.path == "/api/feed":
+                    return self._json({"messages": desk.feed(q.get("tab") or "all")})
+                if u.path == "/api/root":
+                    r = desk.root(q.get("id") or "")
+                    return self._json(r, 200) if r else self._json({"error": "no such script"}, 404)
+                if u.path in pocket_rich.RICH_ROUTES:
+                    return self._send(*pocket_rich.handle_rich_route(u.path, q, pk.rich))
             self._json({"error": "not found"}, 404)
 
         # ── POST ────────────────────────────────────────────────────
@@ -638,35 +872,32 @@ def make_handler(pk: Pocket):
             why = self._refused()
             if why:
                 return self._json({"error": why}, 403)
-            origin = self.headers.get("Origin")
-            if origin and origin != "null":
-                o = urlsplit(origin)
-                same = {(self.headers.get(h) or "").lower() for h in ("Host", "X-Forwarded-Host")} - {""}
-                if o.netloc.lower() not in same and not host_ok(o.netloc, cfg["hosts"]):
-                    return self._json({"error": "cross-site request"}, 403)
-            elif origin == "null":
+            origins = self.headers.get_all("Origin") or []
+            scheme = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+            if origins and not (len(origins) == 1 and origin_ok(origins[0], self.headers["Host"], scheme, cfg["hosts"])):
                 return self._json({"error": "cross-site request"}, 403)
             if d is None:
                 return self._json({"error": "bad request"}, 400)
             path, who = urlsplit(self.path).path, self._who()
             if path == "/api/login":
-                token, err = gate.sign_in(str(d.get("pin") or ""))
+                token, err = gate.sign_in(str(d.get("pin") or ""), self._client(), self._cookie())
                 pk.audit(who, "sign-in", err or "ok", bool(token))
                 if not token:
-                    return self._json({"ok": False, "error": err, "locked": int(gate.locked_for())}, 403)
-                secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or self.headers.get("Tailscale-User-Login") else ""
+                    return self._json({"ok": False, "error": err, "locked": int(gate.locked_for(self._client(), self._cookie()))}, 403)
+                secure = "; Secure" if scheme == "https" else ""
                 return self._json({"ok": True, "csrf": gate.sessions[token]["csrf"]}, 200, {
-                    "Set-Cookie": f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={int(cfg['session_hours'] * 3600)}{secure}"})
+                    "Set-Cookie": f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={KNOWN_FOR}{secure}"})
             s = self._session()
             if not s:
                 return self._json({"error": "sign in"}, 401)
-            if not hmac.compare_digest(self.headers.get("X-Nyxus-Csrf") or "", s["csrf"]):
+            if not hmac.compare_digest((self.headers.get("X-Nyxus-Csrf") or "").encode(errors="replace"), s["csrf"].encode()):
                 return self._json({"error": "stale page: reload"}, 403)
             if path == "/api/logout":
                 gate.sign_out(self._cookie())
                 return self._json({"ok": True}, 200, {"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0"})
+            project = str(d.get("project") or s["project"])        # the page names it with every action
             if path == "/api/owner/start":
-                return self._json(pk.owner_start(str(d.get("kind") or ""), d, who))
+                return self._json(pk.owner_start(str(d.get("kind") or ""), d, who, project))
             if path == "/api/owner/code":
                 return self._json(pk.owner_code(str(d.get("id") or ""), str(d.get("code") or "")[:32]))
             if path == "/api/owner/cancel":
@@ -676,15 +907,13 @@ def make_handler(pk: Pocket):
                     return self._json({"ok": False, "error": f"not allowed from the phone ({ALLOW_WORDS['agents']}): "
                                                              "turn it on with --pocket-setup"})
                 verb = path.rsplit("/", 1)[1]
-                if verb == "launch":
-                    ok, msg = desk.launch(str(d.get("key") or ""), bool(d.get("second")))
-                elif verb == "nudge":
-                    ok, msg = desk.nudge(str(d.get("key") or ""))
-                elif verb == "stop" and d.get("confirm") is True:
-                    ok, msg = desk.stop_agent(str(d.get("role") or ""))
-                else:
+                if verb not in ("launch", "nudge", "stop") or verb == "stop" and d.get("confirm") is not True:
                     return self._json({"error": "not found"}, 404)
-                pk.audit(who, "agent:" + verb, f"{d.get('key') or d.get('role')}: {msg}", ok)
+                with desk.on(project) as why:
+                    ok, msg = (False, why) if why else \
+                        desk.launch(str(d.get("key") or ""), bool(d.get("second"))) if verb == "launch" else \
+                        desk.nudge(str(d.get("key") or "")) if verb == "nudge" else desk.stop_agent(str(d.get("role") or ""))
+                pk.audit(who, "agent:" + verb, f"{project}: {d.get('key') or d.get('role')}: {msg}", ok)
                 return self._json({"ok": ok, "message": msg} if ok else {"ok": False, "error": msg})
             self._json({"error": "not found"}, 404)
 
@@ -789,7 +1018,7 @@ button:disabled{opacity:.45}
 .stat{background:#0c040b;border:1px solid var(--edge);border-radius:12px;padding:10px;text-align:center}
 .stat b{display:block;font-size:22px;color:var(--white)}.stat span{font-size:12px;color:var(--muted)}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#0a0309;border-top:1px solid var(--edge);padding-bottom:env(safe-area-inset-bottom);z-index:6}
-nav button{flex:1;border:0;border-radius:0;background:none;color:var(--muted);min-height:60px;font-size:13px}
+nav button{flex:1 1 auto;border:0;border-radius:0;background:none;color:var(--muted);min-height:60px;font-size:13px;padding:13px 4px;white-space:nowrap}
 nav button.on{color:var(--white);box-shadow:inset 0 2px 0 var(--bright)}
 nav button em{font-style:normal;color:var(--rose)}
 .msg{padding:10px 0;border-top:1px solid var(--edge)}.msg:first-child{border-top:0}
@@ -798,12 +1027,16 @@ nav button em{font-style:normal;color:var(--rose)}
 .sheet{position:fixed;inset:0;background:rgba(3,2,3,.86);display:flex;align-items:flex-end;z-index:10}
 .sheet>div{background:var(--glass);border:1px solid var(--bright);border-radius:20px 20px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom));width:100%;max-width:720px;margin:0 auto;max-height:88vh;overflow:auto}
 .sheet h3{margin:0 0 10px;color:var(--white)}
+.sheet.tall>div{height:92vh;max-height:92vh;padding-top:0;overscroll-behavior:contain}
+.sheet-top{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;margin:0 -16px;padding:12px 16px;background:var(--glass);border-bottom:1px solid var(--edge)}
+.sheet-top h3{flex:1;min-width:0;margin:0;overflow-wrap:anywhere}
 .code{font:700 34px/1.2 ui-monospace,Menlo,monospace;letter-spacing:.25em;color:var(--white);text-align:center;padding:12px;background:#0c040b;border-radius:12px;margin:10px 0}
 pre{background:#0c040b;border:1px solid var(--edge);border-radius:12px;padding:10px;overflow:auto;font:12px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
 .toast{position:fixed;left:14px;right:14px;bottom:calc(76px + env(safe-area-inset-bottom));background:var(--plum);border:1px solid var(--bright);border-radius:12px;padding:12px 14px;z-index:20;color:var(--white)}
 .toast.bad{background:#3a0a12;border-color:var(--red)}
 .tabs{display:flex;gap:8px;overflow:auto;padding:4px 0 2px}.tabs button{white-space:nowrap}
 .tabs button.on{border-color:var(--bright);color:var(--white)}
+.rx-tile .rx-pills .chip{padding:2px 6px}
 label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
 .center{max-width:380px;margin:18vh auto 0;text-align:center}
 .center h1{letter-spacing:.3em;font-size:16px;color:var(--white)}
@@ -812,8 +1045,8 @@ label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
 APP_JS = r"""
 'use strict';
 var ACTIONS = ['unlock_path', 'approve_delete', 'approve_system', 'waive_stage1_3party', 'reassign_specialist'];
-var S = {view: 'now', tab: 'all', st: null, feed: [], csrf: '', signed: false, sheet: null, toast: null, busy: false};
-var app = document.getElementById('app');
+var S = {view: 'now', tab: 'all', st: null, project: '', asking: null, feed: [], csrf: '', signed: false, sheet: null, toast: null, busy: false};
+var app = document.getElementById('app'), drawn = null;      /* the sheet that is on the screen now */
 function h(tag, props, kids) {
   var e = document.createElement(tag); props = props || {};
   for (var k in props) {
@@ -847,21 +1080,29 @@ function rate(b) { if (b == null) return '—'; return b >= 1e6 ? (b / 1e6).toFi
 function dur(s) { s = Math.max(0, Math.floor(s)); return s >= 86400 ? Math.floor(s / 86400) + 'd ' + Math.floor(s % 86400 / 3600) + 'h' : s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm' : Math.max(1, Math.floor(s / 60)) + 'm'; }
 
 function refresh(project) {
-  if (!S.signed) return;
-  api('/api/state' + (project ? '?project=' + encodeURIComponent(project) : '')).then(function (st) {
-    S.st = st; if (!S.sheet || !S.sheet.typing) draw();
+  if (!S.signed || S.asking && !project) return;               /* one question at a time: the board answers for one project at a time */
+  if (project) S.project = project;
+  var mine = S.asking = {};
+  api('/api/state' + (S.project ? '?project=' + encodeURIComponent(S.project) : '')).finally(function () { if (S.asking === mine) S.asking = null; }).then(function (st) {
+    if (st.error) { if (S.project) { S.project = ''; toast(st.error, true); } return; }
+    if (S.project && st.project.name !== S.project) return;      /* the answer to an older question */
+    S.project = st.project.name; S.st = st; if (!inUse()) draw();
     if (S.view === 'msgs') loadFeed();
   }).catch(function () {});
 }
-function loadFeed() { api('/api/feed?tab=' + encodeURIComponent(S.tab)).then(function (r) { S.feed = r.messages || []; if (!S.sheet) draw(); }).catch(function () {}); }
+/* The project the thing on the screen is about: what every action says it is for. */
+function here() { return S.sheet && S.sheet.project || (S.st ? S.st.project.name : ''); }
+/* The three-second redraw waits while you type, read a long sheet or have text selected: it would take that away. */
+function inUse() { var sh = S.sheet; return !!(sh && (sh.typing || sh.reading)) || String(window.getSelection()) !== ''; }
+function loadFeed() { api('/api/feed?tab=' + encodeURIComponent(S.tab) + '&project=' + encodeURIComponent(here())).then(function (r) { S.feed = r.messages || []; if (!S.sheet) draw(); }).catch(function () {}); }
 
 /* ── Owner actions: confirm → the board's code → done ── */
 function owner(kind, params, title, lines) {
-  S.sheet = {type: 'owner', step: 'confirm', kind: kind, params: params, title: title, lines: lines}; draw();
+  S.sheet = {type: 'owner', step: 'confirm', kind: kind, params: params, title: title, lines: lines, project: here()}; draw();
 }
 function ownerGo() {
   var sh = S.sheet; sh.step = 'wait'; draw();
-  var body = {kind: sh.kind}; for (var k in sh.params) body[k] = sh.params[k];
+  var body = {kind: sh.kind, project: sh.project}; for (var k in sh.params) body[k] = sh.params[k];
   api('/api/owner/start', body).then(ownerStep).catch(function (e) { sh.step = 'done'; sh.error = String(e.message || e); draw(); });
 }
 function ownerStep(r) {
@@ -877,6 +1118,7 @@ function closeSheet() { var sh = S.sheet; if (sh && sh.type === 'owner' && sh.id
   S.sheet = null; draw(); }
 
 function agentDo(verb, body, okmsg) {
+  body.project = body.project || here();
   api('/api/agent/' + verb, body).then(function (r) { toast(r.ok ? (r.message || okmsg) : r.error, !r.ok); refresh(); }).catch(function () {});
 }
 
@@ -906,7 +1148,7 @@ function vOwner(st) {
     else if (o.kind === 'root') btn = h('button', {cls: 'small', on: {click: function () { openRoot(o.id); }}}, 'Read');
     else if (o.kind === 'token') btn = h('button', {cls: 'small', on: {click: function () { tokenSheet(o); }}}, 'Token');
     else if (o.kind === 'message') btn = h('button', {cls: 'small', on: {click: function () { S.view = 'msgs'; S.tab = 'alerts'; loadFeed(); draw(); }}}, 'Open');
-    return h('div', {cls: 'row'}, [h('div', {cls: 'grow'}, [h('div', {cls: 't'}, o.title), h('div', {cls: 's'}, o.body)]), btn]);
+    return h('div', {cls: 'row'}, [h('div', {cls: 'grow'}, [h('div', {cls: 't'}, o.title), h('div', {cls: 's'}, o.body)]), diffBtn(o.commit_sha, o.task), btn]);
   })));
 }
 function vPipeline(st) {
@@ -923,10 +1165,10 @@ function vHead(st) { var hd = st.head; if (!hd) return null;
   return h('div', {cls: 'card'}, [h('h2', {}, ['HEAD', h('span', {}, hd.status || '')]), h('div', {cls: 't'}, hd.agent), h('div', {cls: 's'}, (hd.model || '') + (left != null ? ' · lease ' + (left > 0 ? dur(left) + ' left' : 'EXPIRED') : ''))]); }
 function vNow(st) {
   var m = st.machine || {};
-  return [vOwner(st), vPipeline(st), vHead(st),
+  return [vOwner(st), vPipeline(st), vHead(st), NyxRich.panel('/fragment/sparklines?project=' + encodeURIComponent(st.project.name), 2500),
     h('div', {cls: 'card'}, [h('h2', {}, ['ALERTS', h('span', {}, st.alerts.total ? st.alerts.total + ' open' : 'all clear')])].concat(st.alerts.top.slice(0, 5).map(function (a) {
       return h('div', {cls: 'row'}, [h('span', {cls: 'dot ' + (a.sev === 'critical' ? 'dead' : '')}), h('div', {cls: 'grow s'}, a.summary), h('span', {cls: 'f'}, ago(a.ts))]); }))),
-    h('div', {cls: 'card'}, [h('h2', {}, 'MACHINE'), h('div', {cls: 'stats'}, [['CPU', m.cpu != null ? Math.round(m.cpu) + '%' : '—'], ['memory', m.mem_total ? Math.round(100 * m.mem_used / m.mem_total) + '%' : '—'], ['disk', m.disk != null ? Math.round(m.disk) + '%' : '—']].map(function (x) {
+    h('div', {cls: 'card'}, [h('h2', {}, 'MACHINE'), h('div', {cls: 'stats'}, [['CPU temp', m.cpu_temp != null ? Math.round(m.cpu_temp) + '°C' : '—'], ['GB RAM', m.mem_total ? m.mem_used.toFixed(1) : '—'], ['disk', m.disk != null ? Math.round(m.disk) + '%' : '—']].map(function (x) {
       return h('div', {cls: 'stat'}, [h('b', {}, x[1]), h('span', {}, x[0])]); })),
       st.net ? h('div', {cls: 's', style: 'margin-top:10px'}, (st.net.iface || 'no link') + ' · ↓ ' + rate(st.net.down) + ' · ↑ ' + rate(st.net.up)) : null]),
     st.usage.length ? h('div', {cls: 'card'}, [h('h2', {}, ['USAGE', h('span', {}, 'local estimate')])].concat(st.usage.map(function (u) {
@@ -940,7 +1182,7 @@ function vAgents(st) {
   out.push(h('div', {cls: 'card'}, [h('h2', {}, ['AGENTS & LANES', h('span', {}, st.project.name)])].concat(st.agents.length ? st.agents.map(function (a) {
     var cls = a.state === 'dead' ? 'dead' : a.state === 'loop' ? 'loop' : a.state === 'idle' ? 'idle' : (a.running || (a.ticket && a.ticket.status === 'ACTIVE')) ? 'on' : '';
     var btns = [];
-    if (a.ticket) btns.push(h('button', {cls: 'small', on: {click: function () { composeTo('@' + a.ticket.agent); }}}, 'Message'));
+    if (a.ticket) btns.push(h('button', {cls: 'small', on: {click: function () { composeTo('@' + a.ticket.agent); }}}, 'Message'), diffBtn(a.ticket.commit_sha, a.ticket.task));
     if (st.allow.agents && st.project.id) btns.push(h('button', {cls: 'small', on: {click: function () { agentDo('nudge', {key: a.key}, 'Wake sent.'); }}}, 'Nudge'));
     if (st.allow.agents && a.tmux) btns.push(h('button', {cls: 'small danger', on: {click: function () { stopSheet(a); }}}, 'Stop'));
     return h('div', {cls: 'row', style: 'align-items:flex-start'}, [h('span', {cls: 'dot ' + cls, style: 'margin-top:7px'}), h('div', {cls: 'grow'}, [
@@ -973,12 +1215,25 @@ function vQueue(st) {
       st.allow.owner && st.deck.engine ? h('button', {cls: 'small', on: {click: function () { owner('lane', {lane: l, pause: !paused, reason: 'Paused by the Owner from the phone'}, (paused ? 'Resume ' : 'Pause ') + l + ' lane', [paused ? 'Builders on this lane may claim work again.' : 'No new ticket is claimed on this lane until you resume it.']); }}}, paused ? 'Resume' : 'Pause') : null]); }))));
   names.forEach(function (n) { var cards = st.deck.cols[n[0]] || [];
     out.push(h('div', {cls: 'card'}, [h('h2', {}, [n[1], h('span', {}, String(cards.length))])].concat(cards.length ? cards.slice(0, n[0] === 'landed' ? 8 : 30).map(function (c) {
-      return h('div', {cls: 'row'}, [h('div', {cls: 'grow'}, [h('div', {cls: 't'}, c.id + (c.priority === 1 ? '  P1' : '') + '  ' + c.title), h('div', {cls: 's'}, c.lane + ' · ' + c.sub)])]); }) : [h('div', {cls: 's'}, 'nothing here')]))); });
+      return h('div', {cls: 'row'}, [h('div', {cls: 'grow'}, [h('div', {cls: 't'}, c.id + (c.priority === 1 ? '  P1' : '') + '  ' + c.title), h('div', {cls: 's'}, c.lane + ' · ' + c.sub)]), diffBtn(c.commit_sha, c.id)]); }) : [h('div', {cls: 's'}, 'nothing here')]))); });
   return out;
 }
 
+function vProposals(st) {
+  if (st.project.locked) return [h('div', {cls: 'card'}, [h('h2', {}, 'PROPOSALS'), h('div', {cls: 's'}, 'Locked folder: nothing is shown here.')])];
+  if (!st.project.id) return [h('div', {cls: 'card'}, [h('h2', {}, 'PROPOSALS'), h('div', {cls: 's'}, 'This project is not on the board: no proposals.')])];
+  return [NyxRich.panel('/fragment/proposals?project=' + encodeURIComponent(st.project.name), 60000)];
+}
+
 /* ── sheets ── */
-function composeTo(target) { S.sheet = {type: 'compose', target: target, channel: 'owner', typing: true}; draw(); }
+function diffBtn(sha, task) { return sha ? h('button', {cls: 'small', ariaLabel: 'Diff of ' + task, on: {click: function () {
+  S.sheet = {type: 'diff', sha: sha, task: task, project: S.st.project.name, reading: true}; draw(); }}}, 'Diff') : null; }
+function vDiff(sh) {
+  var p = NyxRich.diff(sh.project, sh.sha);
+  if (!p.rxHtml) NyxRich.panel(p.rxPath, 2500);      /* the last try got no answer: ask again */
+  return [h('div', {cls: 'sheet-top'}, [h('h3', {}, sh.task), h('button', {cls: 'small', on: {click: closeSheet}}, 'Close')]), p];
+}
+function composeTo(target) { S.sheet = {type: 'compose', target: target, channel: 'owner', typing: true, project: here()}; draw(); }
 function vCompose(sh, st) {
   var who = ['@head', '@all'].concat(st.agents.filter(function (a) { return a.ticket && a.ticket.agent !== 'unclaimed'; }).map(function (a) { return '@' + a.ticket.agent; }));
   var to = h('select', {}, who.map(function (w) { return h('option', {value: w, selected: w === sh.target}, w); }));
@@ -1004,7 +1259,7 @@ function vOwnerSheet(sh) {
     h('div', {cls: 'btns'}, h('button', {style: 'flex:1', on: {click: closeSheet}}, 'Close')));
   return kids;
 }
-function tokenSheet(o) { S.sheet = {type: 'token', item: o, typing: true}; draw(); }
+function tokenSheet(o) { S.sheet = {type: 'token', item: o, typing: true, project: here()}; draw(); }
 function vToken(sh) {
   var action = h('select', {}, ACTIONS.map(function (a) { return h('option', {value: a}, a); }));
   var targets = h('input', {placeholder: 'ZONE:FABLE, quickshell/Theme.qml', autocapitalize: 'off', autocorrect: 'off', spellcheck: false});
@@ -1018,7 +1273,7 @@ function vToken(sh) {
       owner('token', {action: action.value, targets: ts, ttl: ttl.value, reason: reason.value.trim(), task: sh.item.task || ''}, 'Mint unlock token', [action.value + ' · ' + ts.join(', '), 'for ' + ttl.value + ' · ' + reason.value.trim()]); }}}, 'Continue'),
       h('button', {on: {click: closeSheet}}, 'Cancel')])];
 }
-function openRoot(id) { api('/api/root?id=' + encodeURIComponent(id)).then(function (r) { S.sheet = {type: 'root', r: r}; draw(); }).catch(function () {}); }
+function openRoot(id) { api('/api/root?id=' + encodeURIComponent(id) + '&project=' + encodeURIComponent(here())).then(function (r) { S.sheet = {type: 'root', r: r, reading: true}; draw(); }).catch(function () {}); }
 function vRoot(sh) { var r = sh.r;
   return [h('h3', {}, r.id + ' · staged root script'), h('div', {cls: 's'}, r.summary), h('label', {}, 'File'), h('pre', {}, r.path),
     h('label', {}, 'SHA-256 staged'), h('pre', {}, r.pinned || '(none)'), h('div', {cls: 't', style: 'color:' + (r.match ? '#7be28f' : '#ff4d5e')}, r.error ? r.error : r.match ? 'The file on disk matches the staged hash.' : 'The file on disk does NOT match the staged hash.'),
@@ -1026,15 +1281,15 @@ function vRoot(sh) { var r = sh.r;
     h('div', {cls: 'f'}, 'Reading only. A root script is never run from the phone, and no decision on it is recorded from here: do that at the computer.'),
     h('div', {cls: 'btns'}, h('button', {style: 'flex:1', on: {click: closeSheet}}, 'Close'))];
 }
-function launchSheet(e) { S.sheet = {type: 'launch', e: e}; draw(); }
+function launchSheet(e) { S.sheet = {type: 'launch', e: e, project: here()}; draw(); }
 function vLaunch(sh, st) { var e = sh.e; var second = h('input', {type: 'checkbox', style: 'width:auto'});
-  return [h('h3', {}, 'Start ' + e.label + ' in ' + st.project.name), h('div', {cls: 's'}, 'It starts on your computer inside tmux with no window' + (e.sandbox === 'jail' ? ', jailed to this project' : ', on the host') + '. The desktop board can Attach to it later.'),
+  return [h('h3', {}, 'Start ' + e.label + ' in ' + sh.project), h('div', {cls: 's'}, 'It starts on your computer inside tmux with no window' + (e.sandbox === 'jail' ? ', jailed to this project' : ', on the host') + '. The desktop board can Attach to it later.'),
     e.second ? h('label', {}, [second, ' Use the second Claude account']) : null,
-    h('div', {cls: 'btns'}, [h('button', {cls: 'go', style: 'flex:1', on: {click: function () { var s2 = !!second.checked; closeSheet(); agentDo('launch', {key: e.key, second: s2}, 'Started.'); }}}, 'Start'), h('button', {on: {click: closeSheet}}, 'Cancel')])];
+    h('div', {cls: 'btns'}, [h('button', {cls: 'go', style: 'flex:1', on: {click: function () { var s2 = !!second.checked; closeSheet(); agentDo('launch', {key: e.key, second: s2, project: sh.project}, 'Started.'); }}}, 'Start'), h('button', {on: {click: closeSheet}}, 'Cancel')])];
 }
-function stopSheet(a) { S.sheet = {type: 'stop', a: a}; draw(); }
+function stopSheet(a) { S.sheet = {type: 'stop', a: a, project: here()}; draw(); }
 function vStop(sh, st) { return [h('h3', {}, 'Stop ' + sh.a.name + '?'), h('div', {cls: 's'}, 'This ends its tmux session on your computer. Work it has not saved or committed is lost.' + (sh.a.ticket ? ' It holds ticket ' + sh.a.ticket.id + '.' : '')),
-  h('div', {cls: 'btns'}, [h('button', {cls: 'danger', style: 'flex:1', on: {click: function () { var role = sh.a.role; closeSheet(); agentDo('stop', {role: role, confirm: true}, 'Stopped.'); }}}, 'Stop it'), h('button', {on: {click: closeSheet}}, 'Keep it running')])]; }
+  h('div', {cls: 'btns'}, [h('button', {cls: 'danger', style: 'flex:1', on: {click: function () { var role = sh.a.role; closeSheet(); agentDo('stop', {role: role, confirm: true, project: sh.project}, 'Stopped.'); }}}, 'Stop it'), h('button', {on: {click: closeSheet}}, 'Keep it running')])]; }
 
 function draw() {
   var kids = [];
@@ -1043,15 +1298,18 @@ function draw() {
   else { var st = S.st;
     kids.push(vHeader(st));
     if (!st.project.ok && st.project.note) kids.push(h('div', {cls: 'card s'}, st.project.note));
-    kids = kids.concat(S.view === 'now' ? vNow(st) : S.view === 'agents' ? vAgents(st) : S.view === 'msgs' ? vMsgs(st) : vQueue(st));
+    kids = kids.concat(S.view === 'now' ? vNow(st) : S.view === 'agents' ? vAgents(st) : S.view === 'msgs' ? vMsgs(st) : S.view === 'queue' ? vQueue(st) : vProposals(st));
     kids.push(h('div', {cls: 'btns', style: 'margin:18px 0'}, h('button', {cls: 'small', on: {click: function () { api('/api/logout', {}).then(function () { S.signed = false; S.st = null; draw(); }); }}}, 'Lock')));
-    kids.push(h('nav', {}, [['now', 'Now', st.owner.length], ['agents', 'Agents', 0], ['msgs', 'Messages', 0], ['queue', 'Queue', 0]].map(function (v) {
+    kids.push(h('nav', {}, [['now', 'Now', st.owner.length], ['agents', 'Agents', 0], ['msgs', 'Messages', 0], ['queue', 'Queue', 0], ['proposals', 'Proposals', st.proposals.waiting]].map(function (v) {
       return h('button', {cls: S.view === v[0] ? 'on' : '', on: {click: function () { S.view = v[0]; if (v[0] === 'msgs') loadFeed(); draw(); window.scrollTo(0, 0); }}}, [v[1], v[2] ? h('em', {}, ' ' + v[2]) : null]); })));
-    if (S.sheet) { var sh = S.sheet; var inner = sh.type === 'owner' ? vOwnerSheet(sh) : sh.type === 'compose' ? vCompose(sh, st) : sh.type === 'token' ? vToken(sh) : sh.type === 'root' ? vRoot(sh) : sh.type === 'launch' ? vLaunch(sh, st) : vStop(sh, st);
-      kids.push(h('div', {cls: 'sheet'}, h('div', {}, inner))); }
+    if (S.sheet) { var sh = S.sheet; var inner = sh.type === 'owner' ? vOwnerSheet(sh) : sh.type === 'compose' ? vCompose(sh, st) : sh.type === 'token' ? vToken(sh) : sh.type === 'root' ? vRoot(sh) : sh.type === 'diff' ? vDiff(sh) : sh.type === 'launch' ? vLaunch(sh, st) : vStop(sh, st);
+      kids.push(h('div', {cls: 'sheet' + (sh.type === 'diff' ? ' tall' : '')}, h('div', {}, inner))); }
   }
   if (S.toast) kids.push(h('div', {cls: 'toast' + (S.toast.bad ? ' bad' : '')}, S.toast.msg));
+  var pane = app.querySelector('.sheet>div'), at = pane && S.sheet === drawn ? pane.scrollTop : 0;
   app.replaceChildren.apply(app, kids);
+  if (at) app.querySelector('.sheet>div').scrollTop = at;      /* the same sheet again: stay where the reader was */
+  drawn = S.sheet;
 }
 fetch('/api/session', {credentials: 'same-origin'}).then(function (r) { return r.json(); }).then(function (r) { S.signed = !!r.signed_in; S.csrf = r.csrf || ''; draw(); refresh(); }).catch(draw);
 setInterval(function () { if (!document.hidden) refresh(); }, 3000);
@@ -1108,6 +1366,7 @@ def status() -> int:
     for key in ALLOW_DEFAULT:
         print(f"{key:<10} {'allowed' if cfg['allow'][key] else 'off'}  ({ALLOW_WORDS[key]})")
     print(f"accounts   {', '.join(cfg['allow_logins']) or 'any device on your tailnet'}")
+    print(f"proxy      account names are believed from programs run by: {cfg['proxy_user']}")
     return 0
 
 
@@ -1146,6 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         srv.server_close()
+        srv.pocket.close()
         desk.stop()
     return 0
 

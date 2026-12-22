@@ -167,7 +167,9 @@ class PathAndCommandTests(unittest.TestCase):
         self.assertEqual(self.kinds("sed s/a/b/ f.py"), [])
         self.assertEqual([(t.kind, t.path) for t in self.touches("cd sub && touch new.txt")],
                          [("write", str(p / "sub" / "new.txt"))])
-        self.assertEqual([(t.kind, t.path) for t in self.touches("git -C /tmp status")], [("git", "/tmp")])
+        # Paths come back resolved, and on macOS /tmp is a link to /private/tmp.
+        self.assertEqual([(t.kind, t.path) for t in self.touches("git -C /tmp status")],
+                         [("git", str(Path("/tmp").resolve()))])
         self.assertEqual([(t.kind, t.path) for t in self.touches("ls\nrm one\n")], [("delete", str(p / "one"))])
 
     def test_protected_files_reads_are_fine_and_writes_are_not(self) -> None:

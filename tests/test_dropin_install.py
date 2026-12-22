@@ -65,7 +65,8 @@ class Sandbox:
     """A temporary HOME, prefix, board home, privilege-tool stubs and a clean environment."""
 
     def __init__(self, label: str) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix=f"nyxhub-{label}-"))
+        # The real path: on macOS /tmp is a link to /private/tmp, and the installer's links are compared with it below.
+        self.tmp = Path(tempfile.mkdtemp(prefix=f"nyxhub-{label}-")).resolve()
         self.home = self.tmp / "home"
         self.prefix = self.tmp / "prefix"
         self.bin = self.prefix / "bin"

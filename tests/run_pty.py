@@ -42,6 +42,12 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from vt import Screen  # noqa: E402
 
 MOUSE_MODES = ("1000", "1002", "1006", "2004")       # press, drag, SGR coordinates, bracketed paste
+PATIENCE = 45.0          # the longest wait for something to appear: a busy machine is slow, not wrong (PRP-0135)
+
+
+def shows(*words: str):
+    """A condition for pump(): every one of these words is on the screen."""
+    return lambda text: all(w in text for w in words)
 
 
 class Session:
@@ -479,13 +485,20 @@ def run(args, world) -> int:
     font = subprocess.run(["fc-match", "-f", "%{file}", "JetBrainsMono Nerd Font:style=Regular"],
                           capture_output=True, text=True).stdout.strip()
 
-    def pump(seconds: float) -> None:
+    def pump(seconds: float, until=None, limit: float = PATIENCE) -> bool:
+        """Read what the board draws for `seconds`. With `until`, keep reading after that (`limit` in all)
+        while it is not yet true of the text on the screen; returns whether it became true."""
         nonlocal pending
-        end = time.monotonic() + seconds
+        start = time.monotonic()
         while True:
-            left = end - time.monotonic()
+            now = time.monotonic()
+            left = start + seconds - now
             if left <= 0:
-                break
+                if until is None or until(screen.text()):
+                    return True
+                if now >= start + limit:
+                    return False
+                left = 0.1
             r, _, _ = select.select([master], [], [], left)
             if not r:
                 continue
@@ -508,6 +521,7 @@ def run(args, world) -> int:
                 cut -= 1
             pending = data[cut:]
             screen.feed(data[:cut].decode("utf-8", "replace"))
+        return until is None or until(screen.text())       # the board is gone: judge what it left
 
     def shot(name: str) -> None:
         shots.append((name, screen.text()))
@@ -556,14 +570,15 @@ def run(args, world) -> int:
             print("--- stderr ---\n" + stderr.decode("utf-8", "replace"))
         return 0 if all(checks.values()) else 1
 
-    pump(args.seconds)            # scene 1, includes first board fetch
+    pump(args.seconds, shows("tasks landed", "ETA"))      # scene 1, once the first board fetch is in
     shot("1-mission")
-    for key, name in ((b"2", "2-planet"), (b"3", "3-starfield"), (b"4", "4-wave"), (b"5", "5-emblem")):
+    for key, name, title in ((b"2", "2-planet", "ROTATING PLANET"), (b"3", "3-starfield", "TWINKLING STARFIELD"),
+                             (b"4", "4-wave", "LIVE WAVE"), (b"5", "5-emblem", "NYXUS EMBLEM")):
         os.write(master, key)
-        pump(args.seconds)
+        pump(args.seconds, shows(title))
         shot(name)
     os.write(master, b"c")        # cycle wraps back to scene 1
-    pump(1.5)
+    pump(1.5, shows("MISSION PROGRESS"))
     cycled = screen.text()
 
     swap: dict[str, bool] = {}
@@ -579,34 +594,35 @@ def run(args, world) -> int:
                 f.write(src)
             os.replace(path + ".tmp", path)
 
+        def switch_to(key: bytes, *words: str) -> bool:
+            """Press a new scene's key until it is up: before the board has found the file, the key does nothing."""
+            end = time.monotonic() + PATIENCE
+            while time.monotonic() < end:
+                os.write(master, key)
+                if pump(1.5, shows(*words), 3.0):
+                    return True
+            return False
+
         with open(os.path.join(ROOT, "examples", "rain.py")) as f:
             good = f.read()
         write(rain, good)                       # a new plugin appears while running
         pump(2.5)
-        os.write(master, b"6")
-        pump(1.5)
-        swap["new scene file picked up live"] = "PLUM RAIN" in screen.text() and "6 Plum Rain" in screen.text()
+        swap["new scene file picked up live"] = switch_to(b"6", "PLUM RAIN", "6 Plum Rain")
         write(rain, good.replace('"Plum Rain"', '"Crimson Rain"'))   # edited in place
-        pump(2.5)
-        swap["edited scene reloads in place"] = "CRIMSON RAIN" in screen.text()
+        swap["edited scene reloads in place"] = pump(2.5, shows("CRIMSON RAIN"))
         write(rain, good.replace("load = ", "load = 1 / 0 + "))      # raises at render time
-        pump(2.5)
-        swap["scene that raises is contained"] = "ZeroDivisionError" in screen.text() and "BOARD FEED" in screen.text()
+        swap["scene that raises is contained"] = pump(2.5, shows("ZeroDivisionError", "BOARD FEED"))
         write(rain, "class Broken(:\n")                              # does not even parse
-        pump(2.5)
-        swap["unparseable scene is reported, board lives"] = "SyntaxError" in screen.text() and proc.poll() is None
+        swap["unparseable scene is reported, board lives"] = pump(2.5, shows("SyntaxError")) and proc.poll() is None
         write(rain, good)                                             # fixed again
-        pump(2.5)
-        swap["fixed scene recovers by itself"] = "PLUM RAIN" in screen.text() and "Error" not in screen.text()
+        swap["fixed scene recovers by itself"] = pump(2.5, lambda t: "PLUM RAIN" in t and "Error" not in t)
         art = "   _..._\n .'     '.\n:    o    :\n '._   _.'\n"
         write(os.path.join(d, "moon.txt"), art)
-        pump(2.5)
-        os.write(master, b"7")                  # sorts after rain (order 50)
-        pump(1.5)
-        swap["plain .txt art becomes a scene"] = "MOON" in screen.text() and "'._   _.'" in screen.text()
+        pump(2.5)                               # it sorts after rain (order 50)
+        swap["plain .txt art becomes a scene"] = switch_to(b"7", "MOON", "'._   _.'")
         shot("7-textart")
         os.write(master, b"1")
-        pump(1.0)
+        pump(1.0, shows("MISSION PROGRESS"))
 
     libc: dict[str, bool] = {}
     if lib:

@@ -66,12 +66,15 @@ class FakeConn:
 
 
 def runner(ps: str | None = f"  {UID} ttys003\n",
-           lsof: str | None = f"p{PID}\nf0\nn{TTY}\nf1\nn{TTY}\n"):
+           lsof: str | None = f"p{PID}\nf0\nn{TTY}\nf1\nn{TTY}\n",
+           parent: str | None = "1 Mon Dec 21 18:10:02 2026 /bin/zsh\n"):
     """A fake for protocol._run_tool: canned ps / lsof output, and a log of what was run."""
     log: list[list[str]] = []
 
     def run(argv: list[str]) -> str | None:
         log.append(list(argv))
+        if argv[:3] == ["ps", "-o", "ppid=,lstart=,comm="]:
+            return parent            # who started it: the other question asked of an Owner's terminal
         return {"ps": ps, "lsof": lsof}.get(argv[0])
     run.log = log  # type: ignore[attr-defined]
     return run
@@ -292,6 +295,15 @@ class DarwinOwnerChallenge(unittest.TestCase):
                     "owner_challenge_id": ch["challenge_id"], "owner_challenge_code": ch["code"].lower()}
             self.assertTrue(ControlPlaneDaemon._compute_verified_owner_tty(d, meta, peer))
             self.assertFalse(ControlPlaneDaemon._compute_verified_owner_tty(d, meta, peer), "single use")
+
+    def test_a_terminal_an_agent_opened_gets_no_challenge(self) -> None:
+        d = self.daemon()
+        peer = get_peer_credentials(FakeConn(), platform="darwin")
+        for parent, why in (("1 Mon Dec 21 18:10:02 2026 /usr/local/bin/claude\n", "claude"),
+                            (None, "an unknown program"), ("not a ps line\n", "an unknown program")):
+            with self.subTest(parent=parent), self.run_as_mac(runner(parent=parent)), fake_stat():
+                with self.assertRaisesRegex(PermissionDeniedError, why):
+                    ControlPlaneDaemon._issue_owner_challenge(d, "unlock", {"client_kind": "cli_owner_tty"}, peer)
 
     def test_wrong_uid_gets_no_challenge(self) -> None:
         d = self.daemon()

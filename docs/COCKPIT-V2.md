@@ -1,9 +1,16 @@
 # Nyxus Control Board v2 — the Cockpit
 
-Branch `feat/cockpit-v2` of `~/Projects/nyxus-board-32-v2`. Nothing here is
-pushed, installed, or wired into your live setup. The live board
-(`~/Projects/nyxus-board-32`, `~/.local/bin/nyxus-board-32`), the live
-`board.db`, Nyxus-Suxyn and any private locked paths were not modified.
+The user guide to the Cockpit, its phone companion and their settings. Paths
+like `bin/nyxus-board-32` are inside a checkout of this repository; after an
+install the same commands are in `~/.local/bin`.
+
+**What guards what.** Installing turns nothing on by itself. The write gate
+starts at `off` for every project and refuses nothing before you set it to
+`enforce`; git hooks are installed only by `nyx-hub-init --git-hooks`. An
+agent started without the jail runs as the same user as you: the gate and the
+Owner check stop mistakes and shortcuts there, and the jail (section 4) is
+what keeps an agent away from the rest of the machine.
+[write-gate.md](../engine/docs/write-gate.md) lists what the gate checks.
 
 **New here?** `./install.sh` from the repository root installs everything in
 about a minute with no sudo and no network: the `nyx-board` control-plane
@@ -83,11 +90,11 @@ stdin and stdout are a terminal (`/proc` on Linux, `ps` + `lsof` on macOS).
 ## 1. Test-drive it
 
 ```
-~/Projects/nyxus-board-32-v2/bin/nyxus-board-32 --here
+bin/nyxus-board-32 --here
 ```
 
-This runs v2 in the terminal you type it in, next to the live board, and
-changes nothing on disk except its own small state files (listed in
+This runs it from the checkout, in the terminal you type it in, next to an
+installed one if you have that, and changes nothing on disk except its own small state files (listed in
 [section 15](#15-settings-files)). `Q` quits and puts the terminal back
 exactly as it was.
 
@@ -315,7 +322,7 @@ it yourself to that agent's Claude settings; nothing here edits
 "hooks": {
   "PostToolUse": [
     {"hooks": [{"type": "command",
-                "command": "~/Projects/nyxus-board-32-v2/bin/nyxus-wake hook --project my-app --lane fable"}]}
+                "command": "~/.local/share/nyxus-control-hub/bin/nyxus-wake hook --project my-app --lane fable"}]}
   ]
 }
 ```
@@ -421,7 +428,7 @@ after it passes your normal gate. Follow "Adopting it on the live board" in
 
 The **USAGE** panel adds up token counts from the session logs the agents
 already write on this machine: Claude Main (`~/.claude/projects`), Claude
-2nd (`~/.claude-ultra/projects`), Codex and Antigravity. Main and 2nd sit
+2nd (a second config folder, if you keep one), Codex and Antigravity. Main and 2nd sit
 side by side with rolling 5-hour, today, burn per hour, a 24-hour
 sparkline and the 7-day total.
 
@@ -464,12 +471,12 @@ context % and token counts to
 `$XDG_RUNTIME_DIR/nyxus-board-32/statusline/`, where the board reads them
 for the LIVE CONTEXT rows and the context % on agent rows. It reads nothing
 but what Claude Code hands it. To turn it on, add this to
-`~/.claude/settings.json` yourself (and to `~/.claude-ultra/settings.json`
-for the second account):
+`~/.claude/settings.json` yourself (and to the `settings.json` in your second
+account's config folder, if you have one):
 
 ```json
 "statusLine": {"type": "command",
-               "command": "~/Projects/nyxus-board-32-v2/bin/nyxus-statusline",
+               "command": "~/.local/bin/nyxus-statusline",
                "padding": 0}
 ```
 
@@ -554,7 +561,7 @@ Use `tailscale serve` only — never expose the port to the public internet.
 Pocket itself only ever listens on `127.0.0.1` and refuses to
 start on any other address, or with no PIN set.
 
-**What is on it:** four tabs.
+**What is on it:** five tabs.
 
 - **Now:** what waits on you (held tasks, staged root scripts, agents asking
   for you), the pipeline with counts and ETA, Head, alerts, machine and
@@ -565,6 +572,13 @@ start on any other address, or with no PIN set.
 - **Messages:** the message board with the same tabs as the desk; write to
   Head, one agent or `@all`. The text box takes the keyboard's dictation.
 - **Queue:** the five-column pipeline as stacked lists, and the lanes.
+- **Proposals:** what agents suggest, worst first, with the Head's advice and
+  the command that decides it. Reading only: the board takes that command at
+  your own terminal.
+
+A task with a commit gets a **Diff** button: the change, highlighted, with line
+numbers. Now also draws CPU, GPU, RAM, VRAM and landings per day as small
+curves. [docs/POCKET-V2.md](POCKET-V2.md) has the details.
 
 **What the phone may do** is set in `--pocket-setup`. Reading is always on
 once signed in.
@@ -594,18 +608,27 @@ once signed in.
 - **Private locked folders appear by name only.** Nothing is read from them
   and nothing starts in them.
 - **Sign-in:** the PIN is kept only as a salted scrypt hash. Five wrong
-  tries lock sign-in for 5 minutes, then 10, up to an hour. A session ends
-  after 12 hours idle (`session_hours`). Sessions live in memory, so
-  stopping `--pocket` signs every phone out.
+  tries lock out the device they came from for 5 minutes, then 10, up to an
+  hour. Twenty from devices never seen before, together, make all of those
+  wait the same way; a phone that has signed in before is not held up by
+  them. A sign-in ends after 12 hours (`session_hours`). Sessions live in
+  memory, so stopping `--pocket` signs every phone out.
 - **Tailscale accounts:** with `allow_logins` set, only those Tailscale
   users get in, read from the `Tailscale-User-Login` header that
-  `tailscale serve` adds.
+  `tailscale serve` adds. Any program can send that header, so on Linux it
+  counts only when the program at the other end of the connection runs as
+  root, as `tailscaled` does. If yours runs as another user, name it in
+  `proxy_user` (`any` turns the check off). macOS cannot tell, so there the
+  list keeps other people on your tailnet out, not programs on the computer.
 - **Web hygiene:** it answers only to `127.0.0.1`, `localhost` and
   `*.ts.net` names (plus any in `hosts`), so a hostile web page cannot
-  reach it by DNS rebinding. Changes need the session's CSRF header and a
-  same-site origin, the cookie is `HttpOnly` and `SameSite=Strict`, and a
-  strict Content-Security-Policy is sent. The page loads nothing from the
-  internet.
+  reach it by DNS rebinding. Once `hosts` has your own `….ts.net` name, no
+  other one is answered. Changes need the session's CSRF header and have to
+  come from this server's own page: another machine on a tailnet is another
+  site. The cookie is `HttpOnly` and `SameSite=Strict`, and a strict
+  Content-Security-Policy is sent. The page loads nothing from the internet.
+- **Two phones, two projects:** every action says which project it is for,
+  so what one phone looks at never changes what another one acts on.
 - **Audit log:** every sign-in and action (never a PIN, code or token) goes
   to `~/.local/state/nyxus-board-32/pocket-audit.log`.
 
@@ -641,7 +664,7 @@ All optional. None exists until you or the board creates it.
 | `~/.config/nyxus-board-32/projects.json` (0600) | per-project sandbox (`jail` / `host`) and `run` command |
 | `~/.config/nyxus-board-32/notify.json` | alerts: `desktop`, `chime`, `quiet_hours`, `rate`, `stall_minutes`, `idle_minutes`, `loop_failures`, `landed`, `budgets`, `phone` |
 | `~/.config/nyxus-board-32/pricing.json` | your own prices per million tokens |
-| `~/.config/nyxus-board-32/pocket.json` (0600) | Nyxus Pocket: the PIN's scrypt hash, `listen`, `allow`, `allow_logins`, `hosts`, `session_hours` (written by `--pocket-setup`) |
+| `~/.config/nyxus-board-32/pocket.json` (0600) | Nyxus Pocket: the PIN's scrypt hash, `listen`, `allow`, `allow_logins`, `hosts`, `session_hours`, `proxy_user` (written by `--pocket-setup`) |
 | `~/.local/state/nyxus-board-32/` | what the board remembers: pins, last opened, the survive-logout choice, which alerts were already said, a usage cache, agent session records, and Pocket's audit log |
 | `$XDG_RUNTIME_DIR/nyxus-board-32/` | runtime: the notifier lock, pending count, wake spool, statusline files |
 
@@ -652,23 +675,24 @@ Environment: `NYXUS_BOARD32_TMUX=off` hides the tmux option;
 
 Take these when you are ready. Each is yours to run; none was run for you.
 
-**1. Try it beside the live board.**
+**1. Try it beside the board you have.** From the new checkout:
 
 ```
-~/Projects/nyxus-board-32-v2/bin/nyxus-board-32 --here
+bin/nyxus-board-32 --here
 ```
 
-**2. Make it the board.** `~/.local/bin/nyxus-board-32` is a symlink to v1.
-Point it at v2 and restart the watcher. v1's folder stays where it is.
+**2. Make it the board.** If `~/.local/bin/nyxus-board-32` is a link to an
+older checkout, point it at this one and restart the watcher. The old folder
+stays where it is.
 
 ```
 nyxus-board-32 --stop all
-ln -sfn ~/Projects/nyxus-board-32-v2/bin/nyxus-board-32 ~/.local/bin/nyxus-board-32
+ln -sfn "$PWD/bin/nyxus-board-32" ~/.local/bin/nyxus-board-32
 nyxus-board-32 --autostart on
 ```
 
 `--autostart on` rewrites the login entry
-(`~/.config/autostart/nyxus-board-32.desktop`) to start v2's watcher. The
+(`~/.config/autostart/nyxus-board-32.desktop`) to start the new watcher. The
 parked copy stays on workspace 9.
 
 **3. Opt in to the extras you want**, each on its own: the `statusLine`
@@ -677,9 +701,8 @@ notifications (section 12), Nyxus Pocket (section 13), the vault script
 (section 4), and the Queue Deck engine once it has passed your gate
 (section 9).
 
-**To go back:** `nyxus-board-32 --stop all`, then
-`ln -sfn ~/Projects/nyxus-board-32/bin/nyxus-board-32 ~/.local/bin/nyxus-board-32`
-and `nyxus-board-32 --autostart on`.
+**To go back:** `nyxus-board-32 --stop all`, then the same `ln -sfn` from the
+old checkout, and `nyxus-board-32 --autostart on`.
 
 ## 17. What was added beyond the spec
 
@@ -702,7 +725,8 @@ and `nyxus-board-32 --autostart on`.
 ## 18. Tests
 
 ```
-tests/run_all.sh          every suite, real exit codes, nothing silenced
+tests/run_all.sh                            the suites below, real exit codes, nothing silenced
+python3 tests/test_security_hardening.py    this one runs by itself (and on GitHub, on Ubuntu)
 ```
 
 | Suite | What it proves |
@@ -715,6 +739,7 @@ tests/run_all.sh          every suite, real exit codes, nothing silenced
 | `tests/test_desk_v2.py` | layout at five sizes (no gaps, no blank slabs, nothing crammed), network panel, budgets, phone push to a local server, tmux agents surviving their window |
 | `tests/test_queue_engine.py` | the Stage Queue against the real Queue Deck engine on a temporary database: dependencies, pre-staged tickets, lane pause with the code, instant wake-ups, unlock on landing (the bundled `engine/`; `NYXUS_QUEUE_DECK` points it at another) |
 | `tests/test_pocket.py` | Nyxus Pocket over HTTP on 127.0.0.1: PIN hash and lockout, host / origin / CSRF checks, permissions, Owner actions with the board's code typed (and a wrong one), tokens never returned, root scripts read-only, agents only in detached tmux, audit log, the page's script checked with Node |
+| `tests/test_security_hardening.py` | the v2.2 security audit's fixes outside the engine, tried from the attacker's side: leftover request bodies, foreign origins, claimed account names, guessed PINs, two phones on two projects, the bundled board without `PATH`, an install under a linked temp folder, CI coverage |
 | `tests/test_vault_script.py` | the vault script's dry run, refusals, and that it never touches a locked folder |
 | `tests/run_pty.py --resize` | a real pseudo-terminal: keys, SGR mouse clicks and wheel, resizes, and the terminal restored after quit, crash, SIGTERM and SIGHUP |
 

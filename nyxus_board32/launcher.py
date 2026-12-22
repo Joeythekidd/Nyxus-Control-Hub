@@ -46,7 +46,8 @@ and lives under the compositor, not under the shell that launched it.
 Options for pinning:
     --monitor NAME   output to use (default HDMI-A-1; env NYXUS_BOARD32_MONITOR)
     --cover 0.94     fraction of the monitor to cover (env NYXUS_BOARD32_COVER)
-    --font PT        font size; default scales 14pt per 1080 lines of height
+    --font PT        font size; default: what the display profile picks for
+                     the window (env NYXUS_BOARD32_FONT)
     --if-present     exit quietly when the monitor is not connected
 
 Options for the parked copy:
@@ -66,6 +67,17 @@ Project (no --project needed):
     to, else the board's project with an active Head or the latest activity.
     With no projects registered yet the board opens on a short how-to-start
     note. Pinning or parking from inside a repo keeps that repo's project.
+
+Sharpness (see docs/DISPLAY-SHARPNESS.md):
+    --dpi-profile P  auto (default), tv32, laptop or 4k: font size, stroke
+                     weight, line thickness and contrast for that kind of
+                     screen. auto goes by the monitor the board opens on:
+                     eDP-* is laptop, 3840x2160 and up is 4k, any other
+                     external monitor is tv32 (env NYXUS_BOARD32_DPI_PROFILE)
+    --sharp          the same as --dpi-profile tv32
+    --font PT        still wins over the profile's font size
+    With --here only the contrast changes; the terminal's font is its own.
+    NYXUS_BOARD_CONTRAST=crisp|standard overrides the profile's contrast.
 """
 
 from __future__ import annotations
@@ -75,12 +87,16 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
+
+from . import theme
 
 APP_ID = "com.nyxus.board32"        # the pinned board (reverse-DNS, or GTK ignores it)
 DESK_ID = "com.nyxus.board32.desk"  # the copy parked on a laptop workspace
@@ -117,17 +133,6 @@ def hypr_json(what: str):
 
 def board_windows(app_id: str = APP_ID) -> list[dict]:
     return [c for c in hypr_json("clients") if c.get("class") == app_id]
-
-
-def ghostty_cmd(app_id: str, font: float, passthrough: list[str]) -> str:
-    return " ".join([
-        "ghostty", f"--class={app_id}", f"--title={TITLE}", f"--font-size={font:g}",
-        "--background=#030203", "--foreground=#efe6ec", "--background-opacity=1",
-        "--window-padding-x=14", "--window-padding-y=10", "--window-padding-color=background",
-        "--window-decoration=false", "--confirm-close-surface=false", "--cursor-style=bar",
-        "--background-image=",
-        "-e", SELF, "--here", *passthrough,
-    ])
 
 
 def wait_for_window(app_id: str, seconds: float = 8) -> dict | None:
@@ -227,6 +232,130 @@ def remote_scene(name: str) -> int:
     return 0
 
 
+# ── the look of a window ─────────────────────────────────────────────
+# Sharp text on whatever monitor a board lands on. theme.py knows what each
+# display profile sets (pure arithmetic); here the monitor picks the profile,
+# the installed Ghostty has its say, and the result goes on the command line.
+# The reasons are in docs/DISPLAY-SHARPNESS.md.
+
+# Ghostty settings of every board window, whichever profile it gets. Plain words for the shell, all of them.
+WINDOW = {
+    "background": "#030203", "foreground": "#efe6ec", "background-opacity": "1", "background-image": "",
+    "window-padding-x": "14", "window-padding-y": "10", "window-padding-color": "background",
+    "window-decoration": "false", "confirm-close-surface": "false", "cursor-style": "bar",
+}
+
+
+@dataclass(frozen=True)
+class Look:
+    """How one board window is drawn."""
+    profile: str      # one of theme.PROFILES
+    font: float       # points
+    scale: float      # of the monitor
+    contrast: str     # crisp | standard
+
+
+def look_for(mon: dict, geo: tuple, profile: str, font: float | None) -> Look:
+    """The look of a window of this geometry() on this monitor.
+
+    `profile` may be "auto" (the monitor decides); a font size given by the
+    user wins over the profile's, NYXUS_BOARD_CONTRAST over its contrast.
+    """
+    if profile == "auto":
+        profile = theme.pick_profile(mon)
+    scale = float(mon.get("scale") or 1)
+    if abs(scale - round(scale)) > 0.01:
+        say(f"{mon.get('name')} runs at scale {scale:g}; a fractional scale softens every window on it "
+            "(docs/DISPLAY-SHARPNESS.md)")
+    if font is None:
+        font = theme.profile_font(profile, geo[0], geo[1], geo[-1], scale)
+    contrast = os.environ.get(theme.CONTRAST_ENV) or theme.profile_contrast(profile)
+    return Look(profile, font, scale, "crisp" if contrast.strip().lower() == "crisp" else "standard")
+
+
+def ghostty_config(options: dict[str, str], path: str) -> dict[str, str]:
+    """Write options to a Ghostty config file, minus any this Ghostty refuses; returns the ones it took.
+
+    A file, because a config the user's own config includes is read after the
+    command line and would win over plain flags; a --config-file is read last.
+    """
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    keep = dict(options)
+    for _ in range(2):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(f"{k} = {v}\n" for k, v in keep.items())
+        os.replace(tmp, path)
+        p = subprocess.run(["ghostty", "+validate-config", f"--config-file={path}"],
+                           capture_output=True, text=True, timeout=10)
+        if p.returncode == 0:
+            return keep
+        keys = list(keep)
+        bad = {keys[int(n) - 1] for n in re.findall(re.escape(path) + r":(\d+):", p.stdout + p.stderr)
+               if 0 < int(n) <= len(keys)}
+        if not bad:
+            break
+        print(f"nyxus-board-32: this Ghostty does not take {', '.join(sorted(bad))}; left out", file=sys.stderr)
+        keep = {k: v for k, v in keep.items() if k not in bad}
+    raise ValueError((p.stdout + p.stderr).strip() or f"ghostty +validate-config: exit {p.returncode}")
+
+
+def ghostty_cmd(app_id: str, look: Look, passthrough: list[str]) -> str:
+    """The shell command that opens a board window with this look."""
+    options, config = {"font-size": f"{look.font:g}", **WINDOW}, []
+    path = os.path.join(runtime_dir(), f"ghostty-{app_id.rsplit('.', 1)[-1]}.conf")
+    try:
+        options = ghostty_config({**options, **theme.ghostty_options(look.profile, look.font, look.scale)}, path)
+        config = [f"--config-file={shlex.quote(path)}"]
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        print(f"nyxus-board-32: display profile not applied, plain window instead: {e}", file=sys.stderr)
+    flags = [f"--{k}={v if k in WINDOW else shlex.quote(v)}" for k, v in options.items()]
+    return " ".join([
+        "ghostty", f"--class={app_id}", f"--title={TITLE}", *flags, *config,
+        "-e", "env", f"{theme.CONTRAST_ENV}={look.contrast}", SELF, "--here", *passthrough,
+    ])
+
+
+def take_profile(argv: list[str]) -> tuple[str, bool]:
+    """Remove --dpi-profile and --sharp from argv. Returns (profile or "auto", was one asked for?)."""
+    asked, sharp, rest = None, False, []
+    it = iter(argv)
+    for a in it:
+        if a == "--sharp":
+            sharp = True
+        elif a == "--dpi-profile":
+            asked = next(it, None)
+            if asked is None:
+                die("--dpi-profile needs a value", 2)
+        elif a.startswith("--dpi-profile="):
+            asked = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+    argv[:] = rest
+    if asked is None and sharp:
+        asked = "tv32"
+    profile = (asked or os.environ.get(theme.DPI_PROFILE_ENV) or "auto").strip().lower()
+    if profile not in ("auto", *theme.PROFILES):
+        die(f"unknown display profile {profile!r} (auto, {', '.join(theme.PROFILES)})", 2)
+    return profile, asked is not None
+
+
+def contrast_here(profile: str) -> None:
+    """A board in an existing terminal: a profile that was asked for sets the contrast, nothing else.
+
+    Call it before the panels are imported: they copy some of the palette.
+    """
+    if os.environ.get(theme.CONTRAST_ENV) or not os.environ.get(theme.DPI_PROFILE_ENV):
+        return
+    if profile == "auto":
+        try:
+            profile = theme.pick_profile(next(m for m in hypr_json("monitors") if m.get("focused")))
+        except (OSError, RuntimeError, ValueError, StopIteration, subprocess.SubprocessError):
+            profile = "laptop"      # no compositor to ask, or no monitor in use
+    os.environ[theme.CONTRAST_ENV] = theme.profile_contrast(profile)
+    theme.set_contrast(os.environ[theme.CONTRAST_ENV])
+
+
 # ── placing a window ─────────────────────────────────────────────────
 def geometry(mon: dict, cover: float) -> tuple[int, int, int, int, int, int, float]:
     """Size and position of a window covering `cover` of a monitor, centred.
@@ -247,20 +376,20 @@ def geometry(mon: dict, cover: float) -> tuple[int, int, int, int, int, int, flo
     return w, h, rx, ry, mon["x"] + rx, mon["y"] + ry, lh
 
 
-def open_placed(app_id: str, workspace: str, mon: dict, geo: tuple, font: float, passthrough: list[str]) -> dict:
+def open_placed(app_id: str, workspace: str, mon: dict, geo: tuple, look: Look, passthrough: list[str]) -> dict:
     """Open a board window floating at an exact place, without taking focus.
 
     silent + noinitialfocus: open there without dragging the keyboard
     along. float + size/move: a panel, not a tile fighting whatever else
     lives on that workspace.
     """
-    w, h, rx, ry, gx, gy = geo
+    w, h, rx, ry, gx, gy, _ = geo
     try:
         prev_focus = (hypr_json("activewindow") or {}).get("address")
     except (RuntimeError, ValueError):
         prev_focus = None
     rules = f"[workspace {workspace} silent; float; noinitialfocus; size {w} {h}; move {rx} {ry}]"
-    hypr("dispatch", "exec", f"{rules} {ghostty_cmd(app_id, font, passthrough)}")
+    hypr("dispatch", "exec", f"{rules} {ghostty_cmd(app_id, look, passthrough)}")
     win = wait_for_window(app_id)
     if win is None:
         die("the board window never appeared; run with --here to see why")
@@ -283,7 +412,8 @@ def open_placed(app_id: str, workspace: str, mon: dict, geo: tuple, font: float,
 
 
 # ── pin ──────────────────────────────────────────────────────────────
-def pin(monitor: str, cover: float, font: float | None, if_present: bool, passthrough: list[str]) -> int:
+def pin(monitor: str, cover: float, font: float | None, if_present: bool, passthrough: list[str],
+        profile: str = "auto") -> int:
     for exe in ("hyprctl", "ghostty"):
         if not shutil.which(exe):
             die(f"{exe} not found; try --here")
@@ -312,24 +442,25 @@ def pin(monitor: str, cover: float, font: float | None, if_present: bool, passth
         die(f"{monitor} is not connected (connected: {have}).\n"
             f"  Plug it in, pick another with --monitor NAME, or run in this terminal with --here.", 3)
 
-    w, h, rx, ry, gx, gy, lh = geometry(mon, cover)
+    geo = geometry(mon, cover)
+    w, h, _, _, gx, gy, _ = geo
     ws = mon["activeWorkspace"]["id"]
-    if font is None:
-        font = max(9.0, round(14 * lh / 1080 * 2) / 2)
+    look = look_for(mon, geo, profile, font)
     stop("pinned", quiet=True)  # replace a board that is already up
-    win = open_placed(APP_ID, str(ws), mon, (w, h, rx, ry, gx, gy), font, passthrough)
+    win = open_placed(APP_ID, str(ws), mon, geo, look, passthrough)
     if win.get("monitor") != mon["id"]:
         hypr("dispatch", "movetoworkspacesilent", f"{ws},address:{win['address']}")
         hypr("dispatch", "movewindowpixel", f"exact {gx} {gy},address:{win['address']}")
 
     say(f"board up on {monitor} (workspace {ws}): {w}x{h} at +{gx}+{gy}, "
-        f"{cover:.0%} cover, font {font:g}")
+        f"{cover:.0%} cover, font {look.font:g}, display profile {look.profile}")
     say("take it down with  nyxus-board-32 --stop")
     return 0
 
 
 # ── --desk ───────────────────────────────────────────────────────────
-def desk(workspace: str, font: float | None, passthrough: list[str], quiet: bool = False) -> int:
+def desk(workspace: str, font: float | None, passthrough: list[str], quiet: bool = False,
+         profile: str = "auto") -> int:
     """Park a copy of the board on this machine without switching to it.
 
     By default it gets a special workspace of its own, which slides over
@@ -343,18 +474,17 @@ def desk(workspace: str, font: float | None, passthrough: list[str], quiet: bool
         die("--workspace takes a number or special:NAME", 2)
     mons = hypr_json("monitors")
     mon = next((m for m in mons if m["name"].startswith("eDP")), None) or next((m for m in mons if m.get("focused")), mons[0])
-    w, h, rx, ry, gx, gy, lh = geometry(mon, 0.96)
-    if font is None:
-        # Read from a desk chair, not across a room: no need to scale up.
-        font = max(9.0, round(14 * min(1.0, lh / 1080) * 2) / 2)
+    geo = geometry(mon, 0.96)
+    w, h, _, _, gx, gy, _ = geo
+    look = look_for(mon, geo, profile, font)
     stop("desk", quiet=True)
-    win = open_placed(DESK_ID, workspace, mon, (w, h, rx, ry, gx, gy), font, ["--role", "desk", *passthrough])
+    win = open_placed(DESK_ID, workspace, mon, geo, look, ["--role", "desk", *passthrough])
     # A numbered workspace belongs on the laptop panel, wherever it was made.
     if workspace.isdigit() and win.get("monitor") != mon["id"]:
         hypr("dispatch", "moveworkspacetomonitor", f"{workspace} {mon['name']}")
         hypr("dispatch", "movewindowpixel", f"exact {gx} {gy},address:{win['address']}")
     if not quiet:
-        say(f"board parked on {workspace}: {w}x{h}, font {font:g}")
+        say(f"board parked on {workspace}: {w}x{h}, font {look.font:g}, display profile {look.profile}")
         say("show or hide it with  nyxus-board-32 --show   (close it with --stop desk)")
     return 0
 
@@ -373,7 +503,8 @@ def hide_desk() -> None:
         return
 
 
-def show(default_ws: str, font: float | None, passthrough: list[str], library: bool = False) -> int:
+def show(default_ws: str, font: float | None, passthrough: list[str], library: bool = False,
+         profile: str = "auto") -> int:
     """Bring the parked copy into view, or put it away again.
 
     With library=True it is always brought into view, with the Library
@@ -385,7 +516,8 @@ def show(default_ws: str, font: float | None, passthrough: list[str], library: b
     if not wins:
         # A board that starts now would miss a word left for it, so a new
         # one is told on its command line instead.
-        desk(default_ws, font, [*passthrough, "--open", "library"] if library else passthrough, quiet=True)
+        desk(default_ws, font, [*passthrough, "--open", "library"] if library else passthrough, quiet=True,
+             profile=profile)
         wins = board_windows(DESK_ID)
         if not wins:
             die("could not park a board to show")
@@ -613,6 +745,9 @@ def main(argv: list[str] | None = None) -> int:
     if "-h" in argv or "--help" in argv:
         print(__doc__.strip())
         return 0
+    profile, asked = take_profile(argv)
+    if asked:
+        os.environ[theme.DPI_PROFILE_ENV] = profile     # --watch starts its boards as child processes
 
     def take_flag(name: str) -> bool:
         if name in argv:
@@ -634,6 +769,7 @@ def main(argv: list[str] | None = None) -> int:
         return default
 
     if take_flag("--here"):
+        contrast_here(profile)
         from .app import main as app_main
         return app_main(argv)
     if take_flag("--which-project"):
@@ -660,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
         from .usage import main as usage_main
         return usage_main(argv)
     if take_flag("--library"):
+        contrast_here(profile)
         from .library import main as library_main
         return library_main(argv)
     if "--import-artifacts" in argv:
@@ -672,6 +809,9 @@ def main(argv: list[str] | None = None) -> int:
         say(f"{n} artifacts indexed in {dest}")
         return 0
     if "--autostart" in argv:
+        if asked:
+            print(f"nyxus-board-32: autostart picks the profile by monitor; to fix one, set "
+                  f"{theme.DPI_PROFILE_ENV}={profile} in the session's environment", file=sys.stderr)
         return autostart(take_value("--autostart") or "status")
 
     if_present = take_flag("--if-present")
@@ -703,13 +843,13 @@ def main(argv: list[str] | None = None) -> int:
     if want_watch:
         return watch(monitor, desk_ws, argv)
     if want_show:          # the hotkey path: no board query here, it must be instant
-        return show(desk_ws, font, argv, library=show_library)
+        return show(desk_ws, font, argv, library=show_library, profile=profile)
     # The pinned and parked copies start in the compositor's folder, not
     # this one: if this folder is a registered project, say so up front.
     argv = with_here_project(argv)
     if want_desk:
-        return desk(desk_ws, font, argv)
-    return pin(monitor, cover, font, if_present, argv)
+        return desk(desk_ws, font, argv, profile=profile)
+    return pin(monitor, cover, font, if_present, argv, profile=profile)
 
 
 def which_project(explicit: str | None) -> int:

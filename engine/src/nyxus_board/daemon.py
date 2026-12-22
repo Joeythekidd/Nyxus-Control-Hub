@@ -23,6 +23,8 @@ from .protocol import (
     PeerCredentials,
     encode_message,
     get_peer_credentials,
+    peer_agent_program,
+    peer_is_sandboxed,
     recv_line,
     verify_peer_interactive_tty,
 )
@@ -35,6 +37,7 @@ _OWNER_TTY_METHODS = frozenset(
     {
         "claim_head",
         "release_head",
+        "create_project",
         "update_project",
         "add_project_rule",
         "update_rule",
@@ -78,6 +81,42 @@ _CALLER_PID_METHODS = frozenset(
         "queue_wait",
     }
 )
+
+# What a caller inside a sandbox may not ask of this daemon, which runs outside it as the user: to stop,
+# to use the network, or to be pointed at a folder or a command. None: the whole method.
+_NOT_FROM_A_SANDBOX: dict[str, frozenset[str] | None] = {
+    "daemon_shutdown": None,
+    "create_project": None,
+    "update_project": frozenset({"repo_path", "live_repo_path", "live_subdir", "state_dir", "live_restart_cmd",
+                                 "gate_commands", "health_commands"}),
+    "render_snapshots": frozenset({"out_dir"}),
+    "reconcile_project": frozenset({"snapshot_out_dir", "fetch_remote"}),
+    "reconcile_all": frozenset({"fetch_remote"}),
+}
+
+# A board kept in a temporary folder is a test or a demo and guards nothing, so an agent running the test
+# suites may answer its Owner prompts, and stop it from inside a sandbox. Fixed paths: $TMPDIR is chosen by
+# whoever starts the daemon.
+_SCRATCH_FOLDERS = tuple(Path(p) for p in ("/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp",
+                                           "/private/var/folders"))
+
+
+def _is_scratch_board(home: Path) -> bool:
+    return any(folder in home.resolve().parents for folder in _SCRATCH_FOLDERS)
+
+
+def _refuse_from_sandbox(method: str, params: dict[str, Any], peer: PeerCredentials | None) -> None:
+    if method not in _NOT_FROM_A_SANDBOX or not peer_is_sandboxed(peer):
+        return
+    fields = _NOT_FROM_A_SANDBOX[method]
+    used = sorted(k for k in fields or () if params.get(k) not in (None, False))
+    if fields is None or used:
+        raise PermissionDeniedError(
+            f"{method}{' with ' + ', '.join(used) if used else ''} is refused for a program inside a sandbox: "
+            "it would act outside it. Run it from a terminal outside the sandbox.",
+            code="SANDBOXED_CALLER",
+        )
+
 
 _ENGINE_METHODS = frozenset(
     {
@@ -222,9 +261,13 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
         allowed_owner_uids: set[int] | None = None,
         janitor_interval_seconds: float = 15.0,
         reconcile_interval_seconds: float = 0.0,
+        agents_may_confirm: bool | None = None,
     ) -> None:
         self.config = config
         self.config.ensure_dirs()
+        self.agents_may_confirm = (
+            _is_scratch_board(self.config.home_dir) if agents_may_confirm is None else agents_may_confirm
+        )
         self.allowed_owner_uids = (
             set(allowed_owner_uids) if allowed_owner_uids is not None else {os.getuid()}
         )
@@ -256,6 +299,18 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
                 "Owner TTY challenge is restricted to interactive Owner CLI sessions.",
                 code="OWNER_TTY_REQUIRED",
             )
+        if peer_is_sandboxed(peer):
+            raise PermissionDeniedError(
+                "Caller is inside a sandbox or container, where any program can open a terminal of its own. "
+                "Confirm as the Owner from a terminal outside it.",
+                code="OWNER_TTY_REQUIRED",
+            )
+        if agent := ControlPlaneDaemon._agent_above(self, peer):
+            raise PermissionDeniedError(
+                f"This terminal was started by an AI agent program ({agent}), so it cannot confirm as the Owner. "
+                "Run the command in a terminal you opened yourself.",
+                code="OWNER_TTY_REQUIRED",
+            )
         if not verify_peer_interactive_tty(peer):
             raise PermissionDeniedError(
                 "Caller is not attached to a real interactive TTY "
@@ -279,6 +334,19 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
             }
         return {"challenge_id": challenge_id, "code": code, "expires_in_seconds": 60}
 
+    def _agent_above(self, peer: PeerCredentials | None) -> str | None:
+        """The agent program that started the caller, unless this is a scratch board."""
+        return None if getattr(self, "agents_may_confirm", False) else peer_agent_program(peer)
+
+    def _why_no_probes(self, peer: PeerCredentials | None) -> str | None:
+        """Health probes run here, as the user. Only somebody who could run them alone may set them off."""
+        if peer is None or peer.uid not in self.allowed_owner_uids:
+            return "the caller is not the Owner's user"
+        if peer_is_sandboxed(peer):
+            return "the caller is inside a sandbox"
+        agent = self._agent_above(peer)
+        return f"the caller was started by an AI agent program ({agent})" if agent else None
+
     def _compute_verified_owner_tty(self, meta: dict[str, Any], peer: PeerCredentials | None) -> bool:
         """Independently verify Owner TTY eligibility: kernel peer credentials (SO_PEERCRED on Linux,
         LOCAL_PEERCRED + LOCAL_PEERPID on macOS) + a real interactive TTY + the server challenge."""
@@ -289,7 +357,7 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
             return False
         if peer is None or peer.uid not in self.allowed_owner_uids:
             return False
-        if not verify_peer_interactive_tty(peer):
+        if ControlPlaneDaemon._agent_above(self, peer) or not verify_peer_interactive_tty(peer):
             return False
 
         challenge_id = str(meta.get("owner_challenge_id", "")).strip()
@@ -329,9 +397,12 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
             meta = {}
 
         # Always strip untrusted owner_tty from client params; only daemon may set it
-        safe_params = {k: v for k, v in params.items() if k not in ("owner_tty", "caller_pid", "cancel_check")}
+        safe_params = {k: v for k, v in params.items()
+                       if k not in ("owner_tty", "caller_pid", "cancel_check", "health_skipped")}
 
         try:
+            if not (method == "daemon_shutdown" and self.agents_may_confirm):
+                _refuse_from_sandbox(method, safe_params, peer)
             if method == "ping":
                 return {
                     "ok": True,
@@ -364,6 +435,10 @@ class ControlPlaneDaemon(socketserver.ThreadingUnixStreamServer):
 
             if method == "render_snapshots":
                 return {"ok": True, "result": render_project_snapshots(self.engine, **safe_params)}
+
+            if method in ("reconcile_project", "reconcile_all") and safe_params.get("run_health", True):
+                if why := self._why_no_probes(peer):
+                    safe_params.update(run_health=False, health_skipped=f"Health probes were not run: {why}.")
 
             if method == "reconcile_project":
                 return {"ok": True, "result": reconcile_project(self.engine, **safe_params)}

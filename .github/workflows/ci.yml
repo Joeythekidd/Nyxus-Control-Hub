@@ -1,6 +1,13 @@
-# Every push and pull request, on real Linux and real macOS runners, on the two
-# oldest supported Pythons. Free GitHub-hosted runners only; nothing is
+# Every push and pull request, on free GitHub-hosted runners only. Nothing is
 # deployed and no secret is used.
+#
+#   test    what ships to both systems, on real Linux and real macOS, on the
+#           two oldest supported Pythons: the engine, the installer, the page
+#   linux   the Cockpit's and Pocket's own suites, one runner each (the full
+#           screen Cockpit reads /proc and /sys, so these are Linux only)
+#
+# Not run here, because it needs a real terminal: tests/run_pty.py. It is part
+# of tests/run_all.sh.
 name: CI
 
 on:
@@ -78,3 +85,51 @@ jobs:
 
       - name: Default project auto-detection (tests/test_autoproject.py)
         run: python tests/test_autoproject.py -v
+
+  linux:
+    name: Linux / ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - tests/test_security_hardening.py
+          - tests/test_cockpit_v2.py
+          - tests/test_desk_v2.py
+          - tests/test_queue_engine.py
+          - tests/test_sharpness_32in.py
+          - tests/test_pocket.py
+          - tests/test_pocket_rich.py
+          - tests/test_pocket_service.py
+          - tests/test_agent_jail.py
+          - tests/test_vault_script.py
+          - tests/test_ci_workflow.py
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Runner setup
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+          # The jail's own tests need bubblewrap. The runner image does not come with
+          # it, so they are skipped there and say so; tests/run_all.sh runs them.
+          command -v bwrap || echo "no bubblewrap on this runner"
+
+      - name: ${{ matrix.suite }}
+        run: python ${{ matrix.suite }} -v
